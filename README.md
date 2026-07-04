@@ -1,5 +1,7 @@
 # FEMA: Emotion-Driven Personification in Generative Agents
 
+🎉 Accepted by IJCNN 2025! 🎉
+
 ## Overview
 This repository contains the implementation of the FEMA framework, which enables generative agents to exhibit human-like emotional perception and expression. The goal of FEMA is to enhance the realism of agents by incorporating emotional variability and personality-driven responses, making interactions more engaging and contextually relevant.
 
@@ -10,45 +12,89 @@ This repository contains the implementation of the FEMA framework, which enables
 
 ## Installation
 
-Follow these steps to install and run the project:
+Follow these steps to set up FEMA from the repository root.
 
 1. **Clone the repository**:
     ```bash
-    git clone https://github.com/FEM-Agent/CHI2025-FEMA.git
-    cd CHI2025-FEMA
+    git clone https://github.com/Xiaoshaoxinxing/FEMA.git
+    cd FEMA
     ```
 
-2. **Install dependencies**:
-    Install all necessary Python packages from the `requirements.txt` file.
+2. **Create and activate a Python virtual environment**:
+    ```bash
+    python -m venv .venv
+    ```
+
+    On Windows:
+    ```bash
+    .venv\Scripts\activate
+    ```
+
+    On macOS/Linux:
+    ```bash
+    source .venv/bin/activate
+    ```
+
+3. **Install Python dependencies**:
     ```bash
     pip install -r requirements.txt
     ```
 
-3. **Install PyTorch**:
-    Ensure you have PyTorch installed. You can install the appropriate version for your environment by following the instructions at [PyTorch's official website](https://pytorch.org/get-started/locally/), or you can install it directly via pip:
+    The code also imports `sklearn.preprocessing` in `agent_emotional.py`. If scikit-learn is not already installed in your environment, install it with:
     ```bash
-    pip install torch
+    pip install scikit-learn
     ```
 
-4. **Download Sentence-Transformers model**:
-    - Download the pre-trained model `all-MiniLM-L6-v2` from the [Hugging Face model hub](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2).
-    - Create a directory named `Models` in the project root if it doesn't exist:
-      ```bash
-      mkdir Models
-      ```
-    - Place the downloaded model files into the `Models` directory.
+4. **Download the sentence-transformers model**:
+    The agent memory code loads the embedding model from `./Models/all-MiniLM-L6-v2`.
 
-5. **Configure GPT API**:
-   - Open the `llm_base.py` file.
-   - Add your GPT API credentials (API key) in the following section:
-     ```python
-     api_key = "your_openai_api_key"
-     ```
+    Create the model directory:
+    ```bash
+    mkdir Models
+    ```
 
-6. **Run the server**:
+    Download `sentence-transformers/all-MiniLM-L6-v2` from the [Hugging Face model hub](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2), then place the model files in:
+    ```text
+    Models/all-MiniLM-L6-v2
+    ```
+
+5. **Configure the OpenAI API key**:
+    Open `llm_base.py` and set your API key in the `OpenAI` client configuration:
+    ```python
+    client = OpenAI(
+        api_key="your_openai_api_key",
+    )
+    ```
+
+6. **Check the project data folders**:
+    The Flask app and simulation code read and write JSON data under these paths:
+    ```text
+    Output/Agents/
+    Output/GlobalContext/
+    Output/Tweets/
+    Output/events.txt
+    ```
+
+    The repository includes sample output files. Keep this `Output` structure in place when running the web interface or simulations.
+
+7. **Run the web server**:
     ```bash
     python server.py
     ```
+
+    The server starts on port `7382`. Open the web interface at:
+    ```text
+    http://127.0.0.1:7382/
+    ```
+
+    The Flask templates are in `templates/`, and static assets are in `static/`.
+
+8. **Optional: run a simulation script directly**:
+    ```bash
+    python main.py
+    ```
+
+    `main.py` reads events from `Output/events.txt` and writes generated agent, tweet, global context, and virtual time data back into the `Output/` folders.
 
 ## Usage
 After running the server, you can interact with the agents via provided API endpoints or the web interface. The system allows for agent configuration and personalization, enabling you to observe how they respond to various scenarios with emotional and logical coherence.
