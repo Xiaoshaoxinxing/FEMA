@@ -1,534 +1,839 @@
-$(document).ready(function () {
-    let currentProjectName = '';
-    let previousDepth = 0;
+'use strict';
 
-    function bindCommentToggle() {
-        $('.comments-toggle').off('click').on('click', function () {
-            $(this).siblings('.comments-list').toggle();
-        });
+const $ = (selector) => document.querySelector(selector);
+const initial = JSON.parse($('#feed-data').textContent);
+const featured = 'Which tastes better: sweet zongzi or savory zongzi?';
+const suggestions = [
+    [
+        'Can the recognition of pineapple pizza be used to determine whether a person is truly Italian?',
+        'The pineapple pizza debate',
+        'Food & culture',
+        'cup-hot',
+        'food',
+    ],
+    [
+        'The Cleveland Cavaliers won the 2016 NBA Finals, defeating the Golden State Warriors 4-3.',
+        'Revisiting the 2016 NBA Finals',
+        'Sports',
+        'dribbble',
+        'sports',
+    ],
+    [
+        'A new trending topic has emerged: Can AI completely replace humans?',
+        'Can AI replace humans?',
+        'Technology',
+        'cpu',
+        'tech',
+    ],
+    [featured, 'Sweet or savory zongzi?', 'Food & culture', 'cup-hot', 'food'],
+];
+const state = { ...initial, stage: initial.max_depth, query: '', sort: 'original' };
+const expanded = new Set();
+const dialog = $('#dialog');
+const storageKey = 'fema.social.saved.v1';
+let saved = [];
+try {
+    const stored = JSON.parse(localStorage.getItem(storageKey) || '[]');
+    if (Array.isArray(stored)) saved = stored.filter((item) => item && typeof item.id === 'string');
+} catch {
+    /* A disabled local store still allows browsing. */
+}
+let busy = false;
+let noticeTimer;
+const dateFormat = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+const cleanName = (name) => (name || 'Unnamed agent').replaceAll('_', ' ');
+const indexOfEvent = () => (state.event == null ? -1 : state.events.indexOf(state.event));
+const profile = (name) => state.agents.find((agent) => agent.name === name);
+const quantity = (count, word) =>
+    count + ' ' + (count === 1 ? word : word === 'reply' ? 'replies' : word + 's');
+
+function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = text;
+    return node;
+}
+function icon(name) {
+    const node = el('span', 'icon i-' + name);
+    node.setAttribute('aria-hidden', 'true');
+    return node;
+}
+function button(label, glyph, action, className = 'soft-button', iconOnly = false) {
+    const node = el('button', className);
+    node.type = 'button';
+    if (glyph) node.append(icon(glyph));
+    if (iconOnly) {
+        node.setAttribute('aria-label', label);
+        node.title = label;
+    } else node.append(el('span', '', label));
+    node.addEventListener('click', action);
+    return node;
+}
+function avatar(name, agent = profile(name)) {
+    if (agent?.portrait) {
+        const image = el('img', 'avatar');
+        image.src = '/static/media/avatars/' + agent.portrait + '.webp';
+        image.alt = '';
+        return image;
     }
-
-    function updateSliderBackground(currentValue, initialValue) {
-        let currentPercentage = (currentValue / 5) * 100;
-        let initialPercentage = (initialValue / 5) * 100;
-        $('#depthRange').css('background', 'linear-gradient(to right, #1e3a8a 0%, #1e3a8a ' + currentPercentage + '%, #4c7efb ' + currentPercentage + '%, #4c7efb ' + initialPercentage + '%, #ccc ' + initialPercentage + '%, #ccc 100%)');
+    const parts = cleanName(name).split(/[\s-]+/);
+    const initials = (parts[0][0] || '?') + (parts.length > 1 ? parts.at(-1)[0] : '');
+    const node = el('span', 'avatar', initials.toUpperCase());
+    const hue = Array.from(name || '').reduce(
+        (value, char) => (31 * value + char.codePointAt(0)) % 360,
+        0
+    );
+    node.style.backgroundColor = 'hsl(' + hue + ' 35% 90%)';
+    node.style.color = 'hsl(' + hue + ' 30% 30%)';
+    node.setAttribute('aria-hidden', 'true');
+    return node;
+}
+function richText(content) {
+    const fragment = document.createDocumentFragment();
+    for (const part of String(content || '').split(/([#@][\p{L}\p{N}_]+)/gu)) {
+        fragment.append(
+            /^[#@][\p{L}\p{N}_]+$/u.test(part) ? el('span', 'tag', part) : document.createTextNode(part)
+        );
     }
-
-    function updateDepthValue(depth, initialValue) {
-        $('#depthRange').val(depth);
-        $('#depthValue').text(depth);
-        updateSliderBackground(depth, initialValue);
-        if (depth > initialValue) {
-            $('#simulation-modal').show();
-        } else {
-            previousDepth = depth;
-        }
+    return fragment;
+}
+function timeLabel(value) {
+    const node = el('time');
+    const match = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})/.exec(value || '');
+    if (!match) {
+        node.textContent = value || '';
+        return node;
     }
-
-    $('#depthIncrease').on('click', function () {
-        var depth = parseInt($('#depthRange').val());
-        var initialValue = parseInt($('#depthRange').data('initial-value'));
-        if (depth < 5) {
-            depth++;
-            updateDepthValue(depth, initialValue);
-            filterTweets();
-        }
+    node.dateTime = match[1] + 'T' + match[2];
+    const day = new Date(match[1] + 'T00:00:00Z');
+    node.textContent = Number.isNaN(day.getTime()) ? value : dateFormat.format(day) + ' · ' + match[2];
+    node.title = 'Simulation time · ' + value;
+    return node;
+}
+function notice(message) {
+    clearTimeout(noticeTimer);
+    $('#notice').textContent = message;
+    $('#notice').hidden = false;
+    noticeTimer = setTimeout(() => {
+        $('#notice').hidden = true;
+    }, 4000);
+}
+function showDialog(title, ...contents) {
+    $('#dialog-title').textContent = title;
+    $('#dialog-body').replaceChildren(...contents);
+    dialog.setAttribute('aria-labelledby', 'dialog-title');
+    if (!dialog.open) dialog.showModal();
+    dialog.scrollTop = 0;
+}
+function closeDialog() {
+    if (dialog.open) dialog.close();
+}
+function empty(text) {
+    return el('p', 'empty', text);
+}
+function field(label, value = '', multi = false, required = false) {
+    const wrap = el('label', 'field', label);
+    const input = el(multi ? 'textarea' : 'input');
+    input.value = value || '';
+    input.required = required;
+    if (multi) input.rows = 3;
+    wrap.append(input);
+    return { wrap, input };
+}
+function submit(label) {
+    const node = el('button', 'primary', label);
+    node.type = 'submit';
+    return node;
+}
+async function api(path, data) {
+    const response = await fetch(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
     });
-
-    $('#depthDecrease').on('click', function () {
-        var depth = parseInt($('#depthRange').val());
-        var initialValue = parseInt($('#depthRange').data('initial-value'));
-        if (depth > 0) {
-            depth--;
-            updateDepthValue(depth, initialValue);
-            filterTweets();
-        }
-    });
-
-    $('#search-input').on('keypress', function (e) {
-        if (e.which === 13) {
-            var searchQuery = $(this).val().toLowerCase();
-            filterTweets(searchQuery);
-        }
-    });
-
-    function filterTweets(searchQuery = '') {
-        var depth = $('#depthRange').val();
-
-        $('.tweet-container').each(function () {
-            var tweetDepth = $(this).data('depth');
-            var tweetContent = $(this).find('.tweet-content').text().toLowerCase();
-            var tweetMatches = tweetDepth <= depth && tweetContent.includes(searchQuery);
-
-            // 过滤评论
-            var hasVisibleComments = filterComments($(this), depth, searchQuery);
-
-            // 如果 Tweet 自己匹配或者它有匹配的评论，则显示 Tweet，否则隐藏
-            if (tweetMatches || hasVisibleComments) {
-                $(this).show();
-            } else {
-                $(this).hide();
+    if (!response.ok) {
+        const detail = await response.json().catch(() => ({}));
+        throw Error(
+            detail.error || 'Could not complete the request. Check the local server and try again.'
+        );
+    }
+    return response.json();
+}
+async function working(task) {
+    if (busy) return;
+    busy = true;
+    document.body.classList.add('busy');
+    document.body.setAttribute('aria-busy', 'true');
+    try {
+        await task();
+    } catch (error) {
+        if (dialog.open) {
+            let msg = $('#dialog-body .form-error');
+            if (!msg) {
+                msg = el('p', 'form-error');
+                msg.setAttribute('role', 'alert');
+                $('#dialog-body').append(msg);
             }
-        });
-
-        updateCommentCounts(depth, searchQuery);
+            msg.textContent = error.message;
+        } else notice(error.message);
+    } finally {
+        busy = false;
+        document.body.classList.remove('busy');
+        document.body.removeAttribute('aria-busy');
     }
-
-    function filterComments(tweetElement, depth, searchQuery) {
-        var hasVisibleComments = false;
-        tweetElement.find('.comment-container').each(function () {
-            var commentDepth = $(this).data('depth');
-            var commentContent = $(this).find('.comment-content').text().toLowerCase();
-            var commentMatches = commentDepth <= depth && commentContent.includes(searchQuery);
-
-            if (commentMatches) {
-                $(this).show();
-                hasVisibleComments = true;
-            } else {
-                $(this).hide();
-            }
-
-            // 递归过滤子评论
-            if (filterComments($(this), depth, searchQuery)) {
-                $(this).show();
-                hasVisibleComments = true;
-            }
-        });
-        return hasVisibleComments;
+}
+function endpoint(route) {
+    const index = indexOfEvent();
+    if (index < 0) throw Error('Choose a topic first.');
+    return '/api/' + route + '?project_name=' + (index + 1);
+}
+async function loadEvent(event, reset = true) {
+    const data = await api('/api/event_data?view=feed', { event });
+    Object.assign(state, data, {
+        event,
+        stage: reset ? data.max_depth : Math.min(state.stage, data.max_depth),
+    });
+    if (reset) {
+        expanded.clear();
+        state.query = '';
+        $('#feed-search').value = '';
+        state.sort = 'original';
+        $('#sort-order').value = state.sort;
     }
-
-    function updateCommentCounts(depth, searchQuery) {
-        $('.tweet-container').each(function () {
-            var commentCount = 0;
-            $(this).find('.comment-container').each(function () {
-                var commentDepth = $(this).data('depth');
-                var commentContent = $(this).find('.comment-content').text().toLowerCase();
-                if (commentDepth <= depth && commentContent.includes(searchQuery)) {
-                    commentCount++;
-                }
-            });
-            $(this).find('.comments-count').text(commentCount);
-        });
+    render();
+}
+function switchTopic(event) {
+    return working(async () => {
+        await loadEvent(event);
+        closeDialog();
+        window.scrollTo(0, 0);
+    });
+}
+async function mutate(route, data) {
+    await api(endpoint(route), data);
+    await loadEvent(state.event, false);
+}
+function setStage(value) {
+    if (busy) return;
+    if (value > state.max_depth) {
+        if (indexOfEvent() < 0) return;
+        const next = state.max_depth + 1;
+        stageControls();
+        const actions = el('div', 'form-actions');
+        actions.append(
+            button('Cancel', '', closeDialog),
+            button(
+                'Generate stage ' + next,
+                'arrow-right',
+                () =>
+                    working(async () => {
+                        await api(endpoint('simulate'), { depth: next });
+                        await loadEvent(state.event);
+                        closeDialog();
+                    }),
+                'primary'
+            )
+        );
+        showDialog(
+            'Generate stage ' + next + '?',
+            el(
+                'p',
+                'subtle',
+                'This will call the configured chat model and save a new stage to this topic.'
+            ),
+            actions
+        );
+    } else {
+        state.stage = Math.max(0, value);
+        render();
+        if (dialog.open && $('#dialog-body .stage-track')) stageDialog();
     }
+}
+function stageWidget() {
+    const wrap = el('div');
+    const row = el('div', 'stage-row');
+    row.append(el('strong', '', 'Stage ' + state.stage), el('span', '', state.max_depth + ' recorded'));
+    const track = el('div', 'stage-track');
+    const ceiling = indexOfEvent() < 0 ? state.max_depth : Math.max(5, state.max_depth);
+    const range = el('input');
+    range.type = 'range';
+    range.min = 0;
+    range.max = ceiling;
+    range.value = state.stage;
+    range.setAttribute('aria-label', 'Replay stage');
+    range.addEventListener('change', () => setStage(Number(range.value)));
+    const minus = button('Previous stage', 'dash-lg', () => setStage(state.stage - 1), 'step', true);
+    const plus = button('Next stage', 'plus-lg', () => setStage(state.stage + 1), 'step', true);
+    minus.disabled = state.stage === 0;
+    plus.disabled = state.stage >= ceiling;
+    track.append(minus, range, plus);
+    wrap.append(row, track);
+    return wrap;
+}
+function stageControls() {
+    $('#current-stage').textContent = 'Stage ' + state.stage;
+    $('#replay-desktop').replaceChildren(stageWidget());
+}
+function stageDialog() {
+    showDialog('Stage replay', stageWidget());
+}
 
-    $('#add-event').on('click', function () {
-        var newEvent = $('#new-event-input').val().trim();
-        if (newEvent) {
-            var newEventIndex = $('#events-list .event-item').length + 1;
-            var eventItem = $('' +
-                '<li class="event-item" data-project-name="' + newEventIndex + '">' +
-                '<span class="event-number">' + newEventIndex + '</span>' +
-                '<div class="event-details">' +
-                '<span class="event-description">' + newEvent + '</span><button class="delete-event">Delete</button></div></li>');
-            $('#events-list').append(eventItem);
-            $('#new-event-input').val('');
-            saveEvents();
-        }
-    });
-
-    $(document).on('click', '.delete-event', function () {
-        $(this).closest('.event-item').remove();
-        updateEventNumbers();
-        saveEvents();
-    });
-
-    function updateEventNumbers() {
-        $('#events-list .event-item').each(function (index) {
-            $(this).find('.event-number').text(index + 1);
-        });
+function visibleBranch(post) {
+    if (post.depth > state.stage) return null;
+    const children = (post.comments || []).map(visibleBranch).filter(Boolean);
+    const matches =
+        !state.query ||
+        [post.author, cleanName(post.author), post.content].some((v) =>
+            String(v || '')
+                .toLowerCase()
+                .includes(state.query)
+        );
+    return matches || children.length ? { ...post, comments: children } : null;
+}
+function countReplies(post) {
+    return post.comments.reduce((sum, child) => sum + 1 + countReplies(child), 0);
+}
+function savedIndex(post) {
+    return saved.findIndex((item) => item.topic === state.event && item.id === post.hash_id);
+}
+function saveList(next) {
+    try {
+        localStorage.setItem(storageKey, JSON.stringify(next));
+        saved = next;
+        return true;
+    } catch {
+        notice('This browser could not save the bookmark.');
+        return false;
     }
-
-    function saveEvents() {
-        var events = [];
-        $('#events-list .event-description').each(function () {
-            events.push($(this).text());
-        });
-
-        $.ajax({
-            url: '/api/events',
-            method: 'POST',
-            contentType: 'application/json',
-            data: JSON.stringify({events: events}),
-            success: function (response) {
-                console.log('Events saved successfully!');
-            },
-            error: function (error) {
-                console.log('Error saving events: ' + error.responseText);
-            }
-        });
+}
+function bookmark(post) {
+    const index = savedIndex(post);
+    const next =
+        index < 0
+            ? [
+                  ...saved,
+                  { topic: state.event, id: post.hash_id, author: post.author, content: post.content },
+              ]
+            : saved.filter((_, i) => i !== index);
+    if (saveList(next)) {
+        renderPosts();
+        notice(index < 0 ? 'Post saved on this device.' : 'Bookmark removed.');
     }
-
-    $(document).on('click', '.event-item', function () {
-        $('.event-item').removeClass('selected');
-        $(this).addClass('selected');
-        var eventContent = $(this).find('.event-description').text();
-        currentProjectName = $(this).data('project-name');
-        loadEventData(eventContent, currentProjectName);
-    });
-
-    function loadEventData(eventContent, projectName) {
-        $.ajax({
-            url: '/api/event_data',
-            method: 'POST',
-            contentType: 'application/json',
-            data: JSON.stringify({event: eventContent}),
-            success: function (response) {
-                updateUI(response.tweets, response.agents, response.max_depth);
-                bindCommentToggle();
-            },
-            error: function (error) {
-                console.log('Error loading event data: ' + error.responseText);
-            }
-        });
+}
+function authorNode(name, compact = false) {
+    const agent = profile(name);
+    const node = el(agent ? 'button' : 'div', compact ? 'thread-head' : 'author');
+    if (agent) {
+        node.type = 'button';
+        node.addEventListener('click', () => profileDialog(agent));
     }
-
-    function renderComments(comments) {
-        let commentHtml = '';
-        comments.forEach(function (comment) {
-            commentHtml += '<div class="comment-container" data-depth="' + comment.depth + '">';
-            commentHtml += '<div class="comment">';
-            commentHtml += '<div class="comment-author">' + comment.author + '</div>';
-            commentHtml += '<div class="comment-time">' + comment.tweet_time + '</div>';
-            commentHtml += '<div class="comment-content">' + comment.content + '</div>';
-            commentHtml += '</div>';
-
-            // 递归渲染子评论
-            if (comment.comments && comment.comments.length > 0) {
-                commentHtml += '<div class="nested-comments">';
-                commentHtml += renderComments(comment.comments);
-                commentHtml += '</div>';
-            }
-
-            commentHtml += '</div>'; // 关闭 comment-container
-        });
-        return commentHtml;
+    const info = el('span');
+    info.append(el('strong', '', cleanName(name)));
+    if (!compact && agent?.occupation) info.append(el('small', '', agent.occupation));
+    node.append(avatar(name), info);
+    return node;
+}
+function replyNode(reply, level) {
+    const node = el('div', 'reply');
+    const head = el('div', 'thread-head');
+    head.append(authorNode(reply.author, true), timeLabel(reply.tweet_time));
+    node.append(head);
+    const content = el('p');
+    content.append(richText(reply.content));
+    node.append(content);
+    for (const child of reply.comments) {
+        const nested = replyNode(child, level + 1);
+        if (level >= 2) nested.style.marginLeft = '-8px';
+        node.append(nested);
     }
-
-    function updateUI(tweets, agents, maxDepth) {
-        $('#depthRange').attr('max', 5);
-        $('#depthRange').data('initial-value', maxDepth);
-        updateDepthValue(maxDepth, maxDepth);
-
-        var tweetsContainer = $('#tweets-container');
-        tweetsContainer.empty();
-        tweets.forEach(function (tweet) {
-            var tweetItem = `
-            <div class="tweet-container" data-depth="${tweet.depth}" data-hash-id="${tweet.hash_id}">
-                <div class="title">
-                    ${tweet.author}
-                    <button class="delete-post">Delete</button> <!-- Delete button inside the title div -->
-                </div>
-                <div class="tweet-time">${tweet.tweet_time}</div>
-                <div class="tweet-content">${tweet.content}</div>
-                <div class="tweet-likes">
-                    <img src="/static/like.png" alt="Likes" class="icon">
-                    <span class="likes-list">${tweet.likes.join(', ')}</span>
-                </div>
-                <div class="tweet-comments">
-                    <span class="comments-toggle">
-                        <img src="/static/comments.png" alt="Comments" class="icon">
-                        <span class="comments-count">${tweet.total_comments}</span>
-                    </span>
-                    <div class="comments-list" style="display: none;">
-                        ${renderComments(tweet.comments)}
-                    </div>
-                </div>
-            </div>`;
-            tweetsContainer.append(tweetItem);
-        });
-
-        var agentsContainer = $('.npc-list');
-        agentsContainer.empty();
-        agents.forEach(function (agent) {
-            var statusDotColor = agent.online ? 'green' : 'red';
-            var switchState = agent.online ? 'checked' : '';
-            var agentItem = `
-            <li class="npc-item" data-id="${agent.id}" data-name="${agent.name}" data-occupation="${agent.occupation}"
-                data-experience="${agent.experience}" data-character="${agent.character}"
-                data-interest="${agent.interest}" data-online="${agent.online}">
-                <strong class="npc-name">
-                    <span class="status-dot" style="background-color: ${statusDotColor};"></span>
-                    ${agent.name}
-                    <button class="edit-agent">Edit</button>
-                    <label class="switch">
-                        <input type="checkbox" class="toggle-online" ${switchState}>
-                        <span class="slider round"></span>
-                    </label>
-                </strong>
-                <br>
-                <div class="npc-section">
-                    <img src="/static/character.png" alt="Character Icon">
-                    <span style="color: #4C7DFB; opacity: 50%">${agent.character}</span>
-                    <button class="delete-agent">Delete</button>
-                </div>
-            </li>`;
-            agentsContainer.append(agentItem);
-        });
+    return node;
+}
+function postNode(post) {
+    const card = el('article', 'post');
+    card.dataset.id = post.hash_id;
+    const byline = el('div', 'post-byline');
+    const meta = el('div', 'post-time');
+    meta.append(timeLabel(post.tweet_time));
+    if (indexOfEvent() >= 0)
+        meta.append(
+            button(
+                'Post options for ' + cleanName(post.author),
+                'three-dots',
+                () => postMenu(post),
+                'icon-btn',
+                true
+            )
+        );
+    byline.append(authorNode(post.author), meta);
+    const body = el('p', 'post-body');
+    body.append(richText(post.content));
+    const actions = el('div', 'post-actions');
+    const count = countReplies(post);
+    const open = expanded.has(post.hash_id) || Boolean(state.query);
+    const replies = button(
+        quantity(count, 'reply'),
+        'chat',
+        () => {
+            if (expanded.has(post.hash_id)) expanded.delete(post.hash_id);
+            else expanded.add(post.hash_id);
+            renderPosts();
+            Array.from(document.querySelectorAll('.post'))
+                .find((n) => n.dataset.id === post.hash_id)
+                ?.querySelector('.replies')
+                ?.focus({ preventScroll: true });
+        },
+        'action replies'
+    );
+    replies.disabled = !count || Boolean(state.query);
+    replies.setAttribute('aria-expanded', String(Boolean(count && open)));
+    const likes = post.likes || [];
+    const likeButton = button(
+        String(likes.length),
+        'heart',
+        () => showDialog('Liked by', ...likes.map((name) => authorNode(name))),
+        'action'
+    );
+    likeButton.setAttribute('aria-label', quantity(likes.length, 'like') + '. Show people');
+    likeButton.disabled = !likes.length;
+    actions.append(replies, likeButton);
+    if (indexOfEvent() >= 0) {
+        const marked = savedIndex(post) >= 0;
+        const save = button(
+            marked ? 'Remove bookmark' : 'Save post',
+            marked ? 'bookmark-fill' : 'bookmark',
+            () => bookmark(post),
+            'action bookmark',
+            true
+        );
+        save.setAttribute('aria-pressed', String(marked));
+        actions.append(save);
     }
-
-
-    $(document).on('click', '.delete-post', function () {
-        var tweetContainer = $(this).closest('.tweet-container');
-        var tweetHashId = tweetContainer.data('hash-id');
-
-        $.ajax({
-            url: '/api/delete_post?project_name=' + currentProjectName,
-            method: 'POST',
-            contentType: 'application/json',
-            data: JSON.stringify({hash_id: tweetHashId}),
-            success: function (response) {
-                console.log('Post deleted successfully!');
-                tweetContainer.remove(); // Remove the tweet from the UI
-            },
-            error: function (error) {
-                console.log('Error deleting post: ' + error.responseText);
-            }
-        });
-    });
-
-
-    $(document).on('click', '.edit-agent', function () {
-        var agentItem = $(this).closest('.npc-item');
-        var id = agentItem.data('id');
-        var name = agentItem.data('name');
-        var occupation = agentItem.data('occupation');
-        var experience = agentItem.data('experience');
-        var character = agentItem.data('character');
-        var interest = agentItem.data('interest');
-
-        $('#npc-id').val(id);
-        $('#npc-name').val(name);
-        $('#npc-occupation').val(occupation);
-        $('#npc-experience').val(experience);
-        $('#npc-character').val(character);
-        $('#npc-interest').val(interest);
-
-        $('#npc-detail-modal').show();
-    });
-
-    $(document).on('click', '.delete-agent', function () {
-        var agentItem = $(this).closest('.npc-item');
-        var agentId = agentItem.data('name');
-        deleteAgent(agentId);
-        agentItem.remove();
-    });
-
-    $(document).on('change', '.toggle-online', function () {
-        var agentItem = $(this).closest('.npc-item');
-        var agentName = agentItem.data('name');
-        var onlineStatus = $(this).is(':checked');
-
-        toggleAgentOnline(agentName, onlineStatus);
-    });
-
-    function toggleAgentOnline(agentName, onlineStatus) {
-        $.ajax({
-            url: '/api/toggle_online_agent?project_name=' + currentProjectName,
-            method: 'POST',
-            contentType: 'application/json',
-            data: JSON.stringify({name: agentName, online: onlineStatus}),
-            success: function (response) {
-                console.log('Agent online status updated successfully!');
-                loadEventData(currentProjectName, currentProjectName);
-            },
-            error: function (error) {
-                console.log('Error updating agent online status: ' + error.responseText);
-            }
-        });
+    card.append(byline, body, actions);
+    if (count && open) {
+        const thread = el('div', 'thread');
+        thread.append(...post.comments.map((child) => replyNode(child, 0)));
+        card.append(thread);
     }
+    return card;
+}
+function renderPosts() {
+    const posts = state.tweets.map(visibleBranch).filter(Boolean);
+    if (state.sort === 'latest')
+        posts.sort((a, b) => String(b.tweet_time).localeCompare(String(a.tweet_time)));
+    if (state.sort === 'likes') posts.sort((a, b) => (b.likes?.length || 0) - (a.likes?.length || 0));
+    $('#tweets-container').replaceChildren(
+        ...(posts.length
+            ? posts.map(postNode)
+            : [
+                  empty(
+                      state.query ? 'No posts or replies match your search.' : 'No posts at this stage.'
+                  ),
+              ])
+    );
+}
+function personRow(agent) {
+    const node = el('button', 'person');
+    node.type = 'button';
+    node.addEventListener('click', () => profileDialog(agent));
+    const info = el('span', 'person-copy');
+    info.append(el('strong', '', cleanName(agent.name)), el('small', '', agent.occupation));
+    const main = el('span', 'person-main');
+    main.append(avatar(agent.name, agent), info);
+    const dot = el('span', 'presence' + (agent.online ? ' online' : ''));
+    dot.title = agent.online ? 'Online' : 'Offline';
+    dot.setAttribute('aria-label', dot.title);
+    node.append(main, dot);
+    return node;
+}
+function render() {
+    const special = state.event === featured;
+    $('#topic-cover').classList.toggle('featured', special);
+    const title = $('#topic-title');
+    if (special)
+        title.replaceChildren(document.createTextNode('Sweet or savory'), el('em', '', 'zongzi?'));
+    else
+        title.textContent =
+            state.event || (state.tweets.length ? 'Archived conversation' : 'Community conversations');
+    const meta = $('#topic-meta');
+    meta.replaceChildren();
+    const stack = el('span', 'avatar-stack');
+    for (const agent of state.agents.slice(0, 3)) stack.append(avatar(agent.name, agent));
+    const posts = state.tweets.filter((t) => t.depth <= state.stage);
+    const entries = posts.reduce((n, t) => n + 1 + countReplies(visibleAtStage(t)), 0);
+    meta.append(
+        stack,
+        el('span', '', quantity(state.agents.length, 'agent')),
+        el('span', 'meta-dot', '·'),
+        el('span', '', entries + ' posts & replies')
+    );
+    $('#agent-count').textContent = String(state.agents.length);
+    $('#people').replaceChildren(...state.agents.slice(0, 6).map(personRow));
+    const items = suggestions
+        .filter(([event]) => event !== state.event && state.events.includes(event))
+        .slice(0, 3);
+    if (!items.length)
+        for (const event of state.events.filter((t) => t !== state.event).slice(0, 3))
+            items.push([event, event, 'Discussion', 'hash', '']);
+    $('#discover').replaceChildren(
+        ...items.map(([event, title, category, glyph, style]) => {
+            const node = el('button', 'topic-row');
+            node.type = 'button';
+            node.addEventListener('click', () => switchTopic(event));
+            const tile = el('span', 'topic-tile ' + style);
+            tile.append(icon(glyph));
+            const info = el('span');
+            info.append(el('strong', '', title), el('small', '', category));
+            node.append(tile, info);
+            return node;
+        })
+    );
+    document.querySelector('[data-action="compose"]').disabled = indexOfEvent() < 0;
+    stageControls();
+    renderPosts();
+}
+function visibleAtStage(post) {
+    return {
+        ...post,
+        comments: (post.comments || []).filter((p) => p.depth <= state.stage).map(visibleAtStage),
+    };
+}
 
-    $('#add-agent').on('click', function () {
-        $('#add-agent-modal').show();
-    });
-
-    $('#cancel-add-agent').on('click', function () {
-        $('#add-agent-modal').hide();
-    });
-
-    $('#confirm-add-agent').on('click', function () {
-        var name = $('#new-agent-name').val();
-        var occupation = $('#new-agent-occupation').val();
-        var experience = $('#new-agent-experience').val();
-        var character = $('#new-agent-character').val();
-        var interest = $('#new-agent-interest').val();
-
-        var newAgent = {
-            name: name,
-            occupation: occupation,
-            experience: experience,
-            character: character,
-            interest: interest
-        };
-
-        addAgent(newAgent);
-        $('#add-agent-modal').hide();
-    });
-
-    function deleteAgent(agentName) {
-        $.ajax({
-            url: '/api/delete_agent?project_name=' + currentProjectName,
-            method: 'POST',
-            contentType: 'application/json',
-            data: JSON.stringify({name: agentName}),
-            success: function (response) {
-                console.log('Agent deleted successfully!');
-                loadEventData(currentProjectName, currentProjectName); // 重新加载事件数据以刷新UI
-            },
-            error: function (error) {
-                console.log('Error deleting agent: ' + error.responseText);
-            }
+function postMenu(post) {
+    const remove = button(
+        'Delete post',
+        'trash3',
+        () => {
+            const actions = el('div', 'form-actions');
+            actions.append(
+                button('Cancel', '', closeDialog),
+                button(
+                    'Delete post',
+                    'trash3',
+                    () =>
+                        working(async () => {
+                            await mutate('delete_post', { hash_id: post.hash_id });
+                            closeDialog();
+                            notice('Post deleted.');
+                        }),
+                    'primary'
+                )
+            );
+            showDialog(
+                'Delete this post?',
+                el('p', 'subtle', 'The post and its discussion thread will disappear from this feed.'),
+                actions
+            );
+        },
+        'menu-row'
+    );
+    showDialog('Post options', remove);
+}
+function compose() {
+    if (indexOfEvent() < 0) return;
+    const form = el('form', 'form');
+    const name = field('Display name', '', false, true),
+        content = field('Post', '', true, true);
+    content.input.placeholder = 'Share your perspective…';
+    const actions = el('div', 'form-actions');
+    actions.append(submit('Publish post'));
+    form.append(el('p', 'subtle', state.event), name.wrap, content.wrap, actions);
+    form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        working(async () => {
+            const author = name.input.value.trim(),
+                text = content.input.value.trim();
+            if (!author || !text) throw Error('Enter a display name and a post.');
+            await mutate('add_post_to_queue', { author, content: text });
+            state.sort = 'latest';
+            $('#sort-order').value = 'latest';
+            state.stage = state.max_depth;
+            state.query = '';
+            $('#feed-search').value = '';
+            render();
+            closeDialog();
+            notice('Your post is in the discussion.');
         });
+    });
+    showDialog('New post', form);
+}
+function topicsDialog() {
+    const search = el('input', 'dialog-search');
+    search.type = 'search';
+    search.placeholder = 'Find a topic…';
+    search.setAttribute('aria-label', 'Find a topic');
+    const list = el('div', 'dialog-group');
+    function draw() {
+        const query = search.value.trim().toLowerCase();
+        const rows = state.events.flatMap((event, index) => {
+            if (!event.toLowerCase().includes(query)) return [];
+            const row = el('div', 'dialog-row' + (event === state.event ? ' current' : ''));
+            const pick = el('button');
+            pick.type = 'button';
+            pick.append(el('small', '', 'Topic ' + (index + 1)), el('strong', '', event));
+            pick.addEventListener('click', () => switchTopic(event));
+            row.append(
+                pick,
+                button(
+                    'Remove topic ' + (index + 1),
+                    'trash3',
+                    () => removeTopic(index),
+                    'icon-btn',
+                    true
+                )
+            );
+            return [row];
+        });
+        list.replaceChildren(...(rows.length ? rows : [empty('No matching topics.')]));
     }
-
-    function addAgent(newAgent) {
-        $.ajax({
-            url: '/api/add_agent?project_name=' + currentProjectName,
-            method: 'POST',
-            contentType: 'application/json',
-            data: JSON.stringify(newAgent),
-            success: function (response) {
-                console.log('Agent added successfully!');
-                loadEventData(currentProjectName, currentProjectName);
-            },
-            error: function (error) {
-                console.log('Error adding agent: ' + error.responseText);
-            }
+    search.addEventListener('input', draw);
+    draw();
+    showDialog('Explore topics', search, list, button('New topic', 'plus-lg', newTopic, 'soft-button'));
+}
+function newTopic() {
+    const form = el('form', 'form'),
+        topic = field('Discussion topic', '', false, true);
+    form.append(topic.wrap, submit('Create topic'));
+    form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        working(async () => {
+            const value = topic.input.value.trim();
+            if (!value || state.events.includes(value)) throw Error('Enter a new, distinct topic.');
+            const next = [...state.events, value];
+            await api('/api/event_data?view=feed', { event: value });
+            await api('/api/events', { events: next });
+            state.events = next;
+            await loadEvent(value);
+            closeDialog();
+            window.scrollTo(0, 0);
         });
+    });
+    showDialog('New topic', form);
+}
+function removeTopic(index) {
+    const actions = el('div', 'form-actions');
+    actions.append(
+        button('Cancel', '', topicsDialog),
+        button(
+            'Remove topic',
+            'trash3',
+            () =>
+                working(async () => {
+                    const removed = state.events[index],
+                        next = state.events.filter((_, i) => i !== index);
+                    await api('/api/events', { events: next });
+                    state.events = next;
+                    if (removed === state.event && next.length) await loadEvent(next[0]);
+                    else if (removed === state.event) {
+                        Object.assign(state, {
+                            event: null,
+                            tweets: [],
+                            agents: [],
+                            max_depth: 0,
+                            stage: 0,
+                        });
+                        render();
+                    } else render();
+                    topicsDialog();
+                }),
+            'primary'
+        )
+    );
+    showDialog('Remove topic from the list?', el('p', 'subtle', state.events[index]), actions);
+}
+function agentsDialog() {
+    const list = el('div', 'dialog-group');
+    list.append(
+        ...(state.agents.length ? state.agents.map(personRow) : [empty('No agents in this discussion.')])
+    );
+    const contents = [list];
+    if (indexOfEvent() >= 0)
+        contents.push(button('New agent', 'plus-lg', () => agentForm(), 'soft-button'));
+    showDialog('Agent directory', ...contents);
+}
+function profileDialog(agent) {
+    const head = el('div', 'profile-heading');
+    const label = el('div');
+    label.append(el('strong', '', cleanName(agent.name)), el('p', 'subtle', agent.occupation));
+    head.append(avatar(agent.name, agent), label);
+    const details = [head];
+    for (const [key, title] of [
+        ['character', 'Personality'],
+        ['experience', 'Background'],
+        ['interest', 'Interests'],
+    ]) {
+        if (!agent[key]) continue;
+        const section = el('div', 'profile-field');
+        section.append(el('h3', '', title), el('p', '', agent[key]));
+        details.push(section);
     }
-
-    $('#close-modal, #cancel-edit').on('click', function () {
-        $('#npc-detail-modal').hide();
-    });
-
-    $('#confirm-edit').on('click', function () {
-        var id = $('#npc-id').val();
-        var name = $('#npc-name').val();
-        var occupation = $('#npc-occupation').val();
-        var experience = $('#npc-experience').val();
-        var character = $('#npc-character').val();
-        var interest = $('#npc-interest').val();
-
-        $.ajax({
-            url: '/api/update_agent?project_name=' + currentProjectName,
-            method: 'POST',
-            contentType: 'application/json',
-            data: JSON.stringify({
-                id: id,
-                name: name,
-                occupation: occupation,
-                experience: experience,
-                character: character,
-                interest: interest
-            }),
-            success: function (response) {
-                console.log('Agent updated successfully!');
-                $('#npc-detail-modal').hide();
-                loadEventData(currentProjectName, currentProjectName);
-            },
-            error: function (error) {
-                console.log('Error updating agent: ' + error.responseText);
-            }
+    if (indexOfEvent() >= 0) {
+        const actions = el('div', 'form-actions');
+        actions.append(
+            button(agent.online ? 'Set offline' : 'Set online', 'activity', () =>
+                working(async () => {
+                    await mutate('toggle_online_agent', { name: agent.name, online: !agent.online });
+                    profileDialog(profile(agent.name));
+                })
+            ),
+            button('Edit profile', 'pencil', () => agentForm(agent), 'primary')
+        );
+        details.push(actions);
+    }
+    showDialog('Agent profile', ...details);
+}
+function agentForm(agent) {
+    const form = el('form', 'form');
+    const fields = {};
+    for (const [key, label] of [
+        ['name', 'Name'],
+        ['occupation', 'Occupation'],
+        ['character', 'Personality'],
+        ['experience', 'Background'],
+        ['interest', 'Interests'],
+    ]) {
+        fields[key] = field(
+            label,
+            agent?.[key],
+            !['name', 'occupation'].includes(key),
+            key === 'name' && !agent
+        );
+        if (agent && key === 'name') fields[key].input.disabled = true;
+        form.append(fields[key].wrap);
+    }
+    const actions = el('div', 'form-actions');
+    if (agent)
+        actions.append(button('Delete agent', 'trash3', () => confirmDeleteAgent(agent), 'danger'));
+    actions.append(submit(agent ? 'Save changes' : 'Add agent'));
+    form.append(actions);
+    form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        working(async () => {
+            const data = Object.fromEntries(
+                Object.entries(fields).map(([k, v]) => [k, v.input.value.trim()])
+            );
+            if (agent) data.name = agent.name;
+            else if (!data.name || profile(data.name))
+                throw Error('Choose a unique name for this agent.');
+            await mutate(agent ? 'update_agent' : 'add_agent', data);
+            profileDialog(profile(data.name));
         });
     });
-
-    $('#cancel-simulation').on('click', function () {
-        var initialValue = parseInt($('#depthRange').data('initial-value'));
-        updateDepthValue(previousDepth, initialValue);
-        $('#simulation-modal').hide();
-    });
-
-    $('#confirm-simulation').on('click', function () {
-        var currentDepth = $('#depthRange').val();
-        $('#simulation-modal').hide();
-
-        // 显示处理中的模态框
-        $('#processing-modal').show();
-
-        $.ajax({
-            url: '/api/simulate?project_name=' + currentProjectName,
-            method: 'POST',
-            contentType: 'application/json',
-            data: JSON.stringify({depth: currentDepth}),
-            success: function (response) {
-                console.log('Simulation confirmed at depth:', currentDepth);
-
-                // 隐藏处理中的模态框
-                $('#processing-modal').hide();
-
-                // 重新加载事件数据
-                loadEventData(currentProjectName, currentProjectName);
-            },
-            error: function (error) {
-                console.log('Error confirming simulation: ' + error.responseText);
-                $('#processing-modal').hide();
-                updateDepthValue(previousDepth, $('#depthRange').data('initial-value'));
-                alert(error.responseJSON?.error || 'Simulation failed. Check the server output for details.');
-            }
-        });
-    });
-
-    $(window).on('click', function (event) {
-        if ($(event.target).is('#npc-detail-modal')) {
-            $('#npc-detail-modal').hide();
-        }
-        if ($(event.target).is('#simulation-modal')) {
-            $('#simulation-modal').hide();
-        }
-        if ($(event.target).is('#add-agent-modal')) {
-            $('#add-agent-modal').hide();
-        }
-    });
-
-    $('#post-by-yourself').on('click', function () {
-        $('#post-modal').show();
-    });
-
-    $('#cancel-post, #close-post-modal').on('click', function () {
-        $('#post-modal').hide();
-    });
-
-    $('#confirm-post').on('click', function () {
-        var author = $('#post-author').val();
-        var content = $('#post-content').val();
-        if (author && content) {
-            $('#loading-modal').show();  // Show loading modal
-
-            $.ajax({
-                url: '/api/add_post_to_queue?project_name=' + currentProjectName,
-                method: 'POST',
-                contentType: 'application/json',
-                data: JSON.stringify({author: author, content: content}),
-                success: function (response) {
-                    console.log('Post added successfully!');
-                    $('#loading-modal').hide();  // Hide loading modal
-                    $('#post-modal').hide();  // Automatically close the post modal
-                    loadEventData(currentProjectName, currentProjectName);  // Refresh the event data
+    showDialog(agent ? 'Edit profile' : 'New agent', form);
+}
+function confirmDeleteAgent(agent) {
+    const actions = el('div', 'form-actions');
+    actions.append(
+        button('Cancel', '', () => profileDialog(agent)),
+        button(
+            'Delete agent',
+            'trash3',
+            () =>
+                working(async () => {
+                    await mutate('delete_agent', { name: agent.name });
+                    agentsDialog();
+                }),
+            'primary'
+        )
+    );
+    showDialog(
+        'Delete agent?',
+        el('p', 'subtle', cleanName(agent.name) + ' will be removed from this topic.'),
+        actions
+    );
+}
+function savedDialog() {
+    const list = el('div', 'dialog-group');
+    if (!saved.length) list.append(empty('Bookmark a post to find it here on this device.'));
+    for (const item of [...saved].reverse()) {
+        const row = el('div', 'dialog-row'),
+            pick = el('button');
+        pick.type = 'button';
+        pick.append(
+            el('small', '', cleanName(item.author)),
+            el('strong', '', item.content?.slice(0, 100))
+        );
+        pick.addEventListener('click', () =>
+            working(async () => {
+                if (!state.events.includes(item.topic))
+                    throw Error('This topic is no longer in the list.');
+                await loadEvent(item.topic);
+                closeDialog();
+                const post = Array.from(document.querySelectorAll('.post')).find(
+                    (n) => n.dataset.id === item.id
+                );
+                if (post) post.scrollIntoView({ block: 'start' });
+                else notice('The saved post is no longer in this topic.');
+            })
+        );
+        row.append(
+            pick,
+            button(
+                'Remove saved post',
+                'x-lg',
+                () => {
+                    if (saveList(saved.filter((s) => s !== item))) {
+                        renderPosts();
+                        savedDialog();
+                    }
                 },
-                error: function (error) {
-                    console.log('Error adding post: ' + error.responseText);
-                    $('#loading-modal').hide();  // Hide loading modal even if there's an error
-                }
-            });
-        } else {
-            alert("Please fill in both the Author and Content fields.");
-        }
-    });
-
-    $(window).on('click', function (event) {
-        if ($(event.target).is('#post-modal')) {
-            $('#post-modal').hide();
-        }
-    });
-
-    function selectFirstEvent() {
-        var firstEvent = $('#events-list .event-item').first();
-        if (firstEvent.length) {
-            firstEvent.addClass('selected');
-            var eventContent = firstEvent.find('.event-description').text();
-            currentProjectName = firstEvent.data('project-name');
-            loadEventData(eventContent, currentProjectName);
-        }
+                'icon-btn',
+                true
+            )
+        );
+        list.append(row);
     }
-
-    selectFirstEvent();
+    showDialog('Saved posts', list);
+}
+const actions = {
+    feed: () => {
+        closeDialog();
+        window.scrollTo(0, 0);
+    },
+    topics: topicsDialog,
+    agents: agentsDialog,
+    saved: savedDialog,
+    compose,
+    replay: stageDialog,
+    close: closeDialog,
+};
+document.addEventListener('click', (e) => {
+    const trigger = e.target.closest('[data-action]');
+    if (trigger && !busy) actions[trigger.dataset.action]?.();
 });
+dialog.addEventListener('click', (e) => {
+    const rect = dialog.getBoundingClientRect();
+    if (
+        e.target === dialog &&
+        !busy &&
+        (e.clientX < rect.left ||
+            e.clientX > rect.right ||
+            e.clientY < rect.top ||
+            e.clientY > rect.bottom)
+    )
+        closeDialog();
+});
+dialog.addEventListener('cancel', (e) => {
+    if (busy) e.preventDefault();
+});
+$('#feed-search').addEventListener('input', (e) => {
+    state.query = e.target.value.trim().toLowerCase();
+    renderPosts();
+});
+$('#sort-order').addEventListener('change', (e) => {
+    state.sort = e.target.value;
+    renderPosts();
+});
+document.addEventListener('keydown', (e) => {
+    if (
+        e.key === '/' &&
+        !dialog.open &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)
+    ) {
+        e.preventDefault();
+        $('#feed-search').focus();
+    }
+});
+render();

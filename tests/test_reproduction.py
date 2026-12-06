@@ -1,5 +1,7 @@
 import os
+import json
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -7,11 +9,25 @@ import numpy as np
 from config import default_agents_list, get_depth, init_depth
 from llm_base import get_client
 from main import filter_agent_experiences, initialize_agents, run_simulation_for_event
-from server import app
+from server import app, public_profiles
 from utils import GlobalContext, Memory
 
 
 class ReplayTests(unittest.TestCase):
+    def test_portraits_follow_the_archived_profile_across_topics(self):
+        profiles = {}
+        for path in Path("Output/Agents").glob("agents_*.json"):
+            for agent in json.loads(path.read_text(encoding="utf-8")):
+                if agent["name"] == "Conspiracy_Craig":
+                    profiles[agent["occupation"]] = agent
+        activist = profiles["Environmental Activist"]
+        blogger = profiles["Independent Blogger"]
+        actual = public_profiles([activist, blogger, {**activist, "experience": "New biography"}])
+        self.assertEqual(actual[0]["portrait"], "conspiracy-craig-environmental-activist")
+        self.assertEqual(actual[1]["portrait"], "conspiracy-craig-independent-blogger")
+        self.assertIsNone(actual[2]["portrait"])
+        self.assertNotIn("experiences", actual[0])
+
     def test_archived_zongzi_conversation(self):
         with patch("server.create_data", side_effect=AssertionError("missing archive")), app.test_client() as client:
             response = client.post("/api/event_data", json={"event": "Which tastes better: sweet zongzi or savory zongzi?"})

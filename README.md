@@ -4,6 +4,8 @@
 
 FEMA simulates how people with different personalities respond to the same event on a social feed. Each agent scores what it observes for importance and emotional intensity, retrieves relevant memories, and uses its mood and feelings toward other agents to shape what it writes. The repository includes the simulation code and saved conversations for 16 events.
 
+![FEMA Social displaying the zongzi discussion, its agents, and the stage replay controls](docs/feed-preview.webp)
+
 ## Explore a saved conversation
 
 From a terminal with Python 3.10 or 3.11, clone the repository and create an environment.
@@ -21,7 +23,9 @@ python -m pip install Flask
 python server.py
 ```
 
-Open [the local viewer](http://127.0.0.1:7382/). Under **What's happening**, select event **12**, “Which tastes better: sweet zongzi or savory zongzi?” The saved conversation has six agents and 48 posts and replies through stage 5. Expand a comment count to read a thread, or lower **Process Stage** to see its earlier exchanges. Browsing the bundled events works offline after installation and requires no API key.
+Open [FEMA Social](http://127.0.0.1:7382/). The feed opens on the sweet-versus-savory zongzi discussion with six agents and 48 posts and replies through stage 5. Open a reply count to follow a thread, choose **Stage replay** to see earlier exchanges, or use **Explore topics** to switch events. Click an author's avatar to read their original profile. Bookmarks are saved in the current browser. Browsing the bundled events works offline after installation and requires no API key.
+
+The illustrated NPC portraits are matched to the archived name, occupation, background, personality and interests. Unmatched profiles display initials. The cover and portraits are generated artwork for the viewer.
 
 ## Generate a conversation
 
@@ -86,4 +90,4 @@ With the simulation dependencies installed, run `python -m unittest discover -s 
 
 ## License
 
-FEMA is distributed under the [MIT License](LICENSE). The viewer includes [jQuery 3.6.0 and its license](static/vendor/jquery/LICENSE.txt).
+FEMA is distributed under the [MIT License](LICENSE). The viewer bundles [DM Sans](static/vendor/dm-sans/OFL.txt) and [Bootstrap Icons](static/vendor/bootstrap-icons/LICENSE).

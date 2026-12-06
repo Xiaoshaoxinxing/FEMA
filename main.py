@@ -198,67 +198,47 @@ def process(event, current_depth, output_dir="Output"):
 
 
 def add_post_to_queue(event, content, author):
-    global_context = GlobalContext(event)
-
     event_hash = md5_hash(event)
-    agents_file = f'Output/Agents/agents_{event_hash}.json'
+    create_data(event_hash)
     tweets_file = f'Output/Tweets/tweets_{event_hash}.json'
-    global_context_file = f'Output/GlobalContext/global_queue_{event_hash}.json'
-    virtual_time_file = f'Output/GlobalContext/virtual_time_{event_hash}.json'
+    queue_file = f'Output/GlobalContext/global_queue_{event_hash}.json'
+    time_file = f'Output/GlobalContext/virtual_time_{event_hash}.json'
 
-    if os.path.exists(agents_file):
-        agents = load_agents(agents_file, global_context)
-    else:
-        agents = initialize_agents(default_agents_list, global_context)
+    tweets = Tweet.load_tweets(tweets_file)
+    context = load_global_context_queue(GlobalContext(event), queue_file)
+    current_time = load_virtual_time(time_file).get_current_time()
+    stage = max((post.depth for post in tweets), default=0)
+    post_id = Tweet.generate_hash_id(content, current_time)
+    tweets.append(Tweet(content, author, current_time, hash_id=post_id, depth=stage))
+    context.global_queue.appendleft((content, current_time, post_id, stage))
+    Tweet.save_tweets(tweets, tweets_file)
+    save_global_context_queue(context, queue_file)
 
-    global_context.agents = agents
 
-    if os.path.exists(tweets_file):
-        tweets = Tweet.load_tweets(tweets_file)
-    else:
-        tweets = []
-
-    if os.path.exists(global_context_file):
-        load_global_context_queue(global_context, global_context_file)
-    else:
-        global_context.global_queue = deque()
-
-    if os.path.exists(virtual_time_file):
-        global_context.virtual_time = load_virtual_time(virtual_time_file)
-    else:
-        global_context.virtual_time = VirtualTime(start_time=datetime(2024, 1, 1, 9, 0))
-
-    current_time = global_context.virtual_time.get_current_time()
-    new_hash_id = Tweet.generate_hash_id(content, current_time)
-
-    new_tweet = Tweet(content, author, current_time, hash_id=new_hash_id)
-    global_context.tweet_log = tweets
-    global_context.tweet_log.append(new_tweet)
-
-    global_context.global_queue.appendleft((content, current_time, new_hash_id, get_depth()))
-
-    print(f"Added new post to queue: {content} by {author} at {current_time}")
-
-    save_simulation_data(agents, agents_file, global_context, global_context_file, tweets_file, virtual_time_file)
+def initial_agent_record(properties, online=True):
+    return {
+        **{key: properties.get(key) for key in ('name', 'occupation', 'experience', 'character', 'interest')},
+        'has_posted_new_tweet': False, 'feelings': {}, 'mood': '', 'online': online,
+        'global_context': None, 'experiences': {},
+    }
 
 
 def create_data(event_hash):
-    agents_file = f'Output/Agents/agents_{event_hash}.json'
-    tweets_file = f'Output/Tweets/tweets_{event_hash}.json'
-    global_context_file = f'Output/GlobalContext/global_queue_{event_hash}.json'
-    virtual_time_file = f'Output/GlobalContext/virtual_time_{event_hash}.json'
-
-    agents = initialize_agents(default_agents_list, GlobalContext(""))
-    save_agents(agents, agents_file)
-
-    with open(tweets_file, 'w', encoding='utf-8') as f:
-        json.dump([], f, ensure_ascii=False, indent=4)
-
-    with open(global_context_file, 'w', encoding='utf-8') as f:
-        json.dump([], f, ensure_ascii=False, indent=4)
-
-    virtual_time = VirtualTime(start_time=datetime(2024, 1, 1, 9, 0))
-    save_virtual_time(virtual_time, virtual_time_file)
+    """Initialize missing checkpoint files without loading generation dependencies."""
+    initial = {
+        f'Output/Agents/agents_{event_hash}.json': [initial_agent_record(a) for a in default_agents_list],
+        f'Output/Tweets/tweets_{event_hash}.json': [],
+        f'Output/GlobalContext/global_queue_{event_hash}.json': [],
+        f'Output/GlobalContext/virtual_time_{event_hash}.json': VirtualTime(datetime(2024, 1, 1, 9, 0)).to_dict(),
+    }
+    for filename, data in initial.items():
+        path = Path(filename)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with path.open('x', encoding='utf-8') as f:
+                json.dump(data, f, ensure_ascii=False, indent=4)
+        except FileExistsError:
+            continue
 
 
 def ask_agent(event, agent_name, role_name):

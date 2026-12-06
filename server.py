@@ -1,10 +1,11 @@
 import json
 import os
+from pathlib import Path
 
 from flask import Flask, request, render_template, jsonify
 
 from llm_base import SimulationSetupError
-from main import create_data, md5_hash, process, add_post_to_queue
+from main import add_post_to_queue, create_data, initial_agent_record, md5_hash, process
 
 app = Flask(__name__)
 
@@ -94,23 +95,51 @@ def count_comments(tweet):
 project_tweets_file = 'Output/Tweets/tweets_4dd1419ab4d3b7ffa58d346f2967fdad.json'
 project_events_file = 'Output/events.txt'
 project_agents_file = 'Output/Agents/agents_4dd1419ab4d3b7ffa58d346f2967fdad.json'
+featured_event = "Which tastes better: sweet zongzi or savory zongzi?"
+profile_fields = ('name', 'occupation', 'experience', 'character', 'interest')
+with (Path(__file__).parent / 'static/media/avatars/profiles.json').open(encoding='utf-8') as f:
+    portraits = {signature: portrait for portrait, signatures in json.load(f).items() for signature in signatures}
+
+
+def public_profiles(agents):
+    profiles = []
+    for agent in agents:
+        fields = [agent.get(key) for key in profile_fields]
+        signature = md5_hash(json.dumps(fields, ensure_ascii=False))
+        profile = dict(zip(profile_fields, fields))
+        profile.update(online=agent.get('online'), portrait=portraits.get(signature))
+        profiles.append(profile)
+    return profiles
+
+
+def render_feed(events, event, tweets, agents, max_depth):
+    return render_template('index.html', feed={
+        'events': events, 'event': event, 'tweets': tweets,
+        'agents': public_profiles(agents), 'max_depth': max_depth,
+    })
 
 
 @app.route('/')
 @app.route('/simulation')
 def show_default_tweets():
-    tweets, max_depth = load_tweets(project_tweets_file)
     events = load_events(project_events_file)
-    agents = load_agents(project_agents_file)
-    return render_template('index.html', tweets=tweets, events=events, agents=agents, max_depth=max_depth)
+    event = featured_event if featured_event in events else next(iter(events), None)
+    if event is None:
+        return render_feed(events, None, [], [], 0)
+    return render_project(events, event, md5_hash(event))
 
 
 @app.route('/project/<project_name>')
 def show_project_tweets(project_name):
-    tweets, max_depth = load_tweets(f'Output/Tweets/tweets_{project_name}.json')
     events = load_events(project_events_file)
+    event = next((name for name in events if md5_hash(name) == project_name), None)
+    return render_project(events, event, project_name)
+
+
+def render_project(events, event, project_name):
+    tweets, max_depth = load_tweets(f'Output/Tweets/tweets_{project_name}.json')
     agents = load_agents(f'Output/Agents/agents_{project_name}.json')
-    return render_template('index.html', tweets=tweets, events=events, agents=agents, max_depth=max_depth)
+    return render_feed(events, event, tweets, agents, max_depth)
 
 
 @app.route('/tweets', methods=['POST'])
@@ -119,7 +148,7 @@ def show_tweets():
     tweets, max_depth = preprocess_tweets(tweets_json)
     events = load_events(project_events_file)
     agents = load_agents(project_agents_file)
-    return render_template('index.html', tweets=tweets, events=events, agents=agents, max_depth=max_depth)
+    return render_feed(events, None, tweets, agents, max_depth)
 
 
 @app.route('/api/tweets', methods=['GET'])
@@ -150,7 +179,8 @@ def get_event_data():
 
     tweets, max_depth = load_tweets(tweets_file)
     agents = load_agents(agents_file)
-
+    if request.args.get('view') == 'feed':
+        agents = public_profiles(agents)
     return jsonify({"tweets": tweets, "agents": agents, "max_depth": max_depth})
 
 
@@ -173,18 +203,13 @@ def update_agent():
 
     agents = load_agents(agents_file)
     for agent in agents:
-        if (
-                agent['occupation'] == data.get('occupation') or
-                agent['experience'] == data.get('experience') or
-                agent['character'] == data.get('character') or
-                agent['interest'] == data.get('interest')
-        ):
-            agent['occupation'] = data.get('occupation')
-            agent['experience'] = data.get('experience')
-            agent['character'] = data.get('character')
-            agent['interest'] = data.get('interest')
-            agent['online'] = data.get('online')
+        if agent['name'] == data.get('name'):
+            for field in ('occupation', 'experience', 'character', 'interest', 'online'):
+                if field in data:
+                    agent[field] = data[field]
             break
+    else:
+        return jsonify({"error": "Agent not found in this discussion."}), 404
 
     save_agents(agents_file, agents)
     return jsonify({"message": "Agent updated successfully!"})
@@ -218,19 +243,9 @@ def add_agent():
     agents_file = f'Output/Agents/agents_{content}.json'
 
     agents = load_agents(agents_file)
-    new_agent = {
-        "name": data.get('name'),
-        "occupation": data.get('occupation'),
-        "experience": data.get('experience'),
-        "character": data.get('character'),
-        "interest": data.get('interest'),
-        "experiences": {},
-        "has_posted_new_tweet": False,
-        "feelings": {},
-        "mood": '',
-        "online": False
-    }
-    agents.append(new_agent)
+    if not data.get('name') or any(agent['name'] == data['name'] for agent in agents):
+        return jsonify({"error": "Choose a unique name for this agent."}), 400
+    agents.append(initial_agent_record(data, online=False))
 
     save_agents(agents_file, agents)
     return jsonify({"message": "Agent added successfully!"})
