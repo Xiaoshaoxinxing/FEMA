@@ -7,12 +7,12 @@
   Sihan&nbsp;Shao · Xinshan&nbsp;Qin · Shuangjin&nbsp;Wu · Guanhua&nbsp;Lin · Yu&nbsp;Zhang · Lizhe&nbsp;Chen
 </p>
 
-<p align="center">🎉 <strong>Our paper was accepted at IJCNN 2025!</strong></p>
+<p align="center"><strong>Our paper was accepted at IJCNN 2025!</strong> 🎉</p>
 
 <p align="center">
-  <a href="https://doi.org/10.1109/IJCNN64981.2025.11229401">Paper</a> ·
-  <a href="#explore-a-saved-conversation">Replay&nbsp;the&nbsp;feed</a> ·
-  <a href="#generate-a-conversation">Simulation</a> ·
+  <a href="https://doi.org/10.1109/IJCNN64981.2025.11229401">Paper</a> &ensp;
+  <a href="#explore-a-saved-conversation">Replay&nbsp;the&nbsp;feed</a> &ensp;
+  <a href="#generate-a-conversation">Simulation</a> &ensp;
   <a href="#citation">BibTeX</a>
 </p>
 
