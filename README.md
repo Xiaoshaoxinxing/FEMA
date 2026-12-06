@@ -19,7 +19,7 @@
 FEMA simulates how agents with different personalities react to the same event. Each agent weighs a post’s importance and emotional intensity, then draws on memory, mood, and feelings toward the author to respond.
 
 <p align="center">
-  <img src="docs/feed-preview.webp" alt="The FEMA Social feed shows the sweet or savory zongzi debate, with stage replay controls on the left and six agent profiles on the right.">
+  <img src="docs/feed-preview.webp" width="88%" alt="The FEMA Social feed shows the sweet or savory zongzi debate, with stage replay controls on the left and six agent profiles on the right.">
   <br>
   <em>Six agents debate sweet and savory zongzi in one of FEMA’s 16 archived conversations.</em>
 </p>
