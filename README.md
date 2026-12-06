@@ -1,113 +1,89 @@
 # FEMA: Emotion-Driven Personification in Generative Agents
 
-🎉 Accepted by IJCNN 2025! 🎉
+**IJCNN 2025** · Sihan Shao, Xinshan Qin, Shuangjin Wu, Guanhua Lin, Yu Zhang, and Lizhe Chen · [Paper (DOI)](https://doi.org/10.1109/IJCNN64981.2025.11229401)
 
-## Overview
-This repository contains the implementation of the FEMA framework, which enables generative agents to exhibit human-like emotional perception and expression. The goal of FEMA is to enhance the realism of agents by incorporating emotional variability and personality-driven responses, making interactions more engaging and contextually relevant.
+FEMA simulates how people with different personalities respond to the same event on a social feed. Each agent scores what it observes for importance and emotional intensity, retrieves relevant memories, and uses its mood and feelings toward other agents to shape what it writes. The repository includes the simulation code and saved conversations for 16 events.
 
-## Features
-- **Emotion Perception and Expression**: Agents perceive and express a range of emotions, ensuring human-like interactions.
-- **Personality Customization**: Each agent can be tailored to a specific personality, influencing their behavior and responses.
-- **Contextual Awareness**: The framework leverages conversation history and virtual time, ensuring agents' responses are coherent and emotionally consistent.
+## Explore a saved conversation
 
-## Installation
+From a terminal with Python 3.10 or 3.11, clone the repository and create an environment.
 
-Follow these steps to set up FEMA from the repository root.
+```sh
+git clone https://github.com/Xiaoshaoxinxing/FEMA.git
+cd FEMA
+python -m venv .venv
+```
 
-1. **Clone the repository**:
-    ```bash
-    git clone https://github.com/Xiaoshaoxinxing/FEMA.git
-    cd FEMA
-    ```
+Activate it with `source .venv/bin/activate` on macOS/Linux or `.\.venv\Scripts\Activate.ps1` in Windows PowerShell. Then run these commands from the repository root.
 
-2. **Create and activate a Python virtual environment**:
-    ```bash
-    python -m venv .venv
-    ```
+```sh
+python -m pip install Flask
+python server.py
+```
 
-    On Windows:
-    ```bash
-    .venv\Scripts\activate
-    ```
+Open [the local viewer](http://127.0.0.1:7382/). Under **What's happening**, select event **12**, “Which tastes better: sweet zongzi or savory zongzi?” The saved conversation has six agents and 48 posts and replies through stage 5. Expand a comment count to read a thread, or lower **Process Stage** to see its earlier exchanges. Browsing the bundled events works offline after installation and requires no API key.
 
-    On macOS/Linux:
-    ```bash
-    source .venv/bin/activate
-    ```
+## Generate a conversation
 
-3. **Install Python dependencies**:
-    ```bash
-    pip install -r requirements.txt
-    ```
+Install the simulation dependencies in the same environment.
 
-    The code also imports `sklearn.preprocessing` in `agent_emotional.py`. If scikit-learn is not already installed in your environment, install it with:
-    ```bash
-    pip install scikit-learn
-    ```
+```sh
+python -m pip install -r requirements.txt
+```
 
-4. **Download the sentence-transformers model**:
-    The agent memory code loads the embedding model from `./Models/all-MiniLM-L6-v2`.
+Set `OPENAI_API_KEY` in the terminal that will run the simulation or start the Flask server. To select a chat model available to your account, set `FEMA_CHAT_MODEL`. The original code's default is `gpt-3.5-turbo`.
 
-    Create the model directory:
-    ```bash
-    mkdir Models
-    ```
+| Shell | API key | Optional chat model |
+| --- | --- | --- |
+| macOS/Linux | `export OPENAI_API_KEY="your-key"` | `export FEMA_CHAT_MODEL="your-model-id"` |
+| Windows PowerShell | `$env:OPENAI_API_KEY = "your-key"` | `$env:FEMA_CHAT_MODEL = "your-model-id"` |
 
-    Download `sentence-transformers/all-MiniLM-L6-v2` from the [Hugging Face model hub](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2), then place the model files in:
-    ```text
-    Models/all-MiniLM-L6-v2
-    ```
+The first generation loads the [all-MiniLM-L6-v2 sentence encoder](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2). FEMA uses a local copy in `Models/all-MiniLM-L6-v2/` when present and otherwise lets Sentence Transformers download and cache it. To use a copy elsewhere, set `FEMA_EMBEDDING_MODEL` to its directory. Use the same encoder when continuing a run so that new and stored vectors share an embedding space.
 
-5. **Configure the OpenAI API key**:
-    Open `llm_base.py` and set your API key in the `OpenAI` client configuration:
-    ```python
-    client = OpenAI(
-        api_key="your_openai_api_key",
-    )
-    ```
+```sh
+python main.py --list-events
+python main.py --event-index 12 --depth 1 --output-dir runs/zongzi
+python main.py --event-index 12 --depth 2 --output-dir runs/zongzi
+```
 
-6. **Check the project data folders**:
-    The Flask app and simulation code read and write JSON data under these paths:
-    ```text
-    Output/Agents/
-    Output/GlobalContext/
-    Output/Tweets/
-    Output/events.txt
-    ```
+Each command with an event generates **one stage** and makes chat API calls. Stage 2 reads the checkpoint written by stage 1. A fresh output directory starts with the three profiles in `config.py`. The six profiles used in the saved zongzi conversation are in its archived agent checkpoint. To try your own prompt, pass the event text directly.
 
-    The repository includes sample output files. Keep this `Output` structure in place when running the web interface or simulations.
+```sh
+python main.py --event "A neighborhood library has opened." --depth 1
+```
 
-7. **Run the web server**:
-    ```bash
-    python server.py
-    ```
+The CLI writes to `runs/` by default and prints the event ID and output directory. Use a fresh directory for an independent run. Random agent selection and model responses can change the conversation across runs. The web interface reads and writes `Output/`, so edits or new generation in the viewer update that local copy.
 
-    The server starts on port `7382`. Open the web interface at:
-    ```text
-    http://127.0.0.1:7382/
-    ```
+## Code and saved data
 
-    The Flask templates are in `templates/`, and static assets are in `static/`.
+| Path | Contents |
+| --- | --- |
+| [agent_emotional.py](agent_emotional.py) | Observation, memory retrieval, reflection, and generation of posts and replies |
+| [config.py](config.py) | Default agent profiles for new runs |
+| [main.py](main.py) | Stage execution, checkpoint loading and saving, and CLI |
+| [llm_base.py](llm_base.py) | Chat model configuration and requests |
+| [Output/events.txt](Output/events.txt) | Event text in the same order as the viewer |
+| [Output/Agents](Output/Agents) | Agent profiles, memories, embeddings, moods, and feelings |
+| [Output/Tweets](Output/Tweets) | Posts and replies linked by `hash_id` and `reply_to_hash_id` |
+| [Output/GlobalContext](Output/GlobalContext) | Pending events and virtual time |
 
-8. **Optional: run a simulation script directly**:
-    ```bash
-    python main.py
-    ```
+Checkpoint filenames share the MD5 hash of the UTF-8 event text. For example, the zongzi event has ID `c848d08bc04917789dfbdefcd85db9d8`. Its [agent checkpoint](Output/Agents/agents_c848d08bc04917789dfbdefcd85db9d8.json) and [conversation](Output/Tweets/tweets_c848d08bc04917789dfbdefcd85db9d8.json) can also be inspected directly.
 
-    `main.py` reads events from `Output/events.txt` and writes generated agent, tweet, global context, and virtual time data back into the `Output/` folders.
+With the simulation dependencies installed, run `python -m unittest discover -s tests -v` to check archive replay, checkpoint restoration, and online-agent selection. These tests run locally without model downloads or chat API calls.
 
-## Usage
-After running the server, you can interact with the agents via provided API endpoints or the web interface. The system allows for agent configuration and personalization, enabling you to observe how they respond to various scenarios with emotional and logical coherence.
+## Citation
 
-## Configuration
-- **Agents**: Define and modify agents' emotional states, personalities, and behavior in the configuration files.
-- **Global Context**: The system tracks virtual time and conversation history, which influences how agents generate responses based on their mood and experiences.
-
-## Contributions
-We encourage contributions from the community. Feel free to submit issues, feature requests, or pull requests to help improve the framework.
+```bibtex
+@inproceedings{shao2025fema,
+  author    = {Sihan Shao and Xinshan Qin and Shuangjin Wu and Guanhua Lin and Yu Zhang and Lizhe Chen},
+  title     = {{FEMA}: Emotion-Driven Personification in Generative Agents},
+  booktitle = {2025 International Joint Conference on Neural Networks (IJCNN)},
+  year      = {2025},
+  pages     = {1--10},
+  doi       = {10.1109/IJCNN64981.2025.11229401}
+}
+```
 
 ## License
-This project is licensed under the MIT License. See the `LICENSE` file for more details.
 
-## Acknowledgements
-This project uses OpenAI's GPT models and other open-source libraries. Special thanks to the open-source community for their continuous contributions.
+FEMA is distributed under the [MIT License](LICENSE). The viewer includes [jQuery 3.6.0 and its license](static/vendor/jquery/LICENSE.txt).

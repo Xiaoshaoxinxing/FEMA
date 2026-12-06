@@ -3,6 +3,7 @@ import os
 
 from flask import Flask, request, render_template, jsonify
 
+from llm_base import SimulationSetupError
 from main import create_data, md5_hash, process, add_post_to_queue
 
 app = Flask(__name__)
@@ -12,14 +13,14 @@ def load_tweets(filename):
     if os.path.exists(filename):
         with open(filename, 'r', encoding='utf-8') as f:
             return preprocess_tweets(json.load(f))
-    return []
+    return [], 0
 
 
 def load_tweets_with_comments(filename):
     if os.path.exists(filename):
         with open(filename, 'r', encoding='utf-8') as f:
             return preprocess_tweets(json.load(f), True)
-    return []
+    return [], 0
 
 
 def load_events(filename):
@@ -96,6 +97,7 @@ project_agents_file = 'Output/Agents/agents_4dd1419ab4d3b7ffa58d346f2967fdad.jso
 
 
 @app.route('/')
+@app.route('/simulation')
 def show_default_tweets():
     tweets, max_depth = load_tweets(project_tweets_file)
     events = load_events(project_events_file)
@@ -263,7 +265,10 @@ def simulate():
     project_name = request.args.get('project_name')
     event_content = get_line_from_file('Output/events.txt', int(project_name))
 
-    result = process(event_content, int(current_depth))
+    try:
+        result = process(event_content, int(current_depth))
+    except SimulationSetupError as exc:
+        return jsonify({"error": str(exc)}), 503
 
     print(f'Simulation completed for event: {event_content} at depth: {current_depth}')
 
@@ -302,11 +307,6 @@ def delete_post():
         json.dump(updated_tweets, f, ensure_ascii=False, indent=4)
 
     return jsonify({"message": "Post deleted successfully!"})
-
-
-@app.route('/simulation')
-def simulation():
-    return render_template('simulation.html')
 
 
 if __name__ == '__main__':

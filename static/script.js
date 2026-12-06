@@ -439,6 +439,7 @@ $(document).ready(function () {
 
     $('#confirm-simulation').on('click', function () {
         var currentDepth = $('#depthRange').val();
+        $('#simulation-modal').hide();
 
         // 显示处理中的模态框
         $('#processing-modal').show();
@@ -459,9 +460,9 @@ $(document).ready(function () {
             },
             error: function (error) {
                 console.log('Error confirming simulation: ' + error.responseText);
-
-                // 隐藏处理中的模态框，即使出错也要隐藏
                 $('#processing-modal').hide();
+                updateDepthValue(previousDepth, $('#depthRange').data('initial-value'));
+                alert(error.responseJSON?.error || 'Simulation failed. Check the server output for details.');
             }
         });
     });

@@ -1,0 +1,30 @@
+cff-version: 1.2.0
+message: "If you use FEMA in your research, please cite the conference paper below."
+title: "FEMA: Emotion-Driven Personification in Generative Agents"
+type: software
+authors:
+  - family-names: Shao
+    given-names: Sihan
+repository-code: "https://github.com/Xiaoshaoxinxing/FEMA"
+license: MIT
+preferred-citation:
+  type: conference-paper
+  title: "FEMA: Emotion-Driven Personification in Generative Agents"
+  authors:
+    - family-names: Shao
+      given-names: Sihan
+    - family-names: Qin
+      given-names: Xinshan
+    - family-names: Wu
+      given-names: Shuangjin
+    - family-names: Lin
+      given-names: Guanhua
+    - family-names: Zhang
+      given-names: Yu
+    - family-names: Chen
+      given-names: Lizhe
+  collection-title: "2025 International Joint Conference on Neural Networks (IJCNN)"
+  year: 2025
+  start: 1
+  end: 10
+  doi: "10.1109/IJCNN64981.2025.11229401"
