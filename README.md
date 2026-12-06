@@ -7,7 +7,7 @@
   Sihan&nbsp;Shao · Xinshan&nbsp;Qin · Shuangjin&nbsp;Wu · Guanhua&nbsp;Lin · Yu&nbsp;Zhang · Lizhe&nbsp;Chen
 </p>
 
-<p align="center"><strong>Our paper was accepted at IJCNN 2025!</strong> 🎉</p>
+<p align="center">🎉 <strong>Our paper was accepted at IJCNN 2025!</strong></p>
 
 <p align="center">
   <a href="https://doi.org/10.1109/IJCNN64981.2025.11229401">Paper</a> &ensp;
