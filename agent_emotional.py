@@ -3,13 +3,12 @@ import time
 from datetime import datetime
 
 import numpy as np
-from sentence_transformers import SentenceTransformer
 from sklearn.preprocessing import minmax_scale
 
 from config import get_depth
 from llm_base import send_message
 from tweet import Tweet
-from utils import Memory
+from utils import Memory, get_embedding_model
 
 
 class Agent:
@@ -17,7 +16,6 @@ class Agent:
         self.name = name
         self.global_context = global_context
         self.experiences = {}
-        self.memory_model = SentenceTransformer('./Models/all-MiniLM-L6-v2')
         self.alpha_recency = 1
         self.alpha_importance = 1
         self.alpha_relevance = 1
@@ -38,7 +36,6 @@ class Agent:
         importance, emotion_type, emotion_intensity = self.calculate_importance_and_emotion(content)
 
         memory = Memory(content, importance, event_time, emotion_type, emotion_intensity)
-        memory.update_embedding(self.memory_model)
         self.experiences[content_hash] = memory
 
         like_prompt = (
@@ -507,13 +504,15 @@ class Agent:
 
     def calculate_relevance(self, memory, query_embedding):
         if memory.embedding is None:
-            memory.update_embedding(self.memory_model)
+            memory.update_embedding(get_embedding_model())
         relevance_score = np.dot(memory.embedding, query_embedding) / (
                 np.linalg.norm(memory.embedding) * np.linalg.norm(query_embedding))
         return relevance_score
 
     def retrieve_relevant_memories(self, query, max_memories=5):
-        query_embedding = self.memory_model.encode(query)
+        if not self.experiences:
+            return []
+        query_embedding = get_embedding_model().encode(query)
         recency_scores = []
         importance_scores = []
         relevance_scores = []

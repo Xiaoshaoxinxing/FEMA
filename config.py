@@ -1,13 +1,15 @@
-global_depth_flag = 0  # 全局深度标志
+from contextvars import ContextVar
+
+
+_depth = ContextVar('simulation_depth', default=0)
 
 
 def init_depth(res):
-    global global_depth_flag
-    global_depth_flag = res
+    _depth.set(res)
 
 
 def get_depth():
-    return global_depth_flag
+    return _depth.get()
 
 default_agents_list = [
     {

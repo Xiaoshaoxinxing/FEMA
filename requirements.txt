@@ -1,5 +1,5 @@
-flask
-datetime
-openai
+Flask>=3.0
+openai>=1.0
 numpy
-sentence-transformers
+scikit-learn
+sentence-transformers>=3.1

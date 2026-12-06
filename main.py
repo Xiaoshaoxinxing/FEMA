@@ -1,12 +1,14 @@
+import argparse
 import hashlib
 import json
 import os
 import random
 from collections import deque
 from datetime import datetime
+from pathlib import Path
 
-from agent_emotional import Agent
 from config import default_agents_list, init_depth, get_depth
+from llm_base import SimulationSetupError, get_client
 from tweet import Tweet
 from utils import GlobalContext
 from virtual_time import VirtualTime
@@ -23,6 +25,8 @@ def load_test_events(events_file):
 
 
 def initialize_agents(agents_properties, global_context):
+    from agent_emotional import Agent
+
     agents = [
         Agent(
             agent['name'],
@@ -44,6 +48,8 @@ def save_agents(agents, filename):
 
 
 def load_agents(filename, global_context):
+    from agent_emotional import Agent
+
     with open(filename, 'r', encoding='utf-8') as f:
         data = json.load(f)
     return [Agent.from_dict(agent_data, global_context) for agent_data in data]
@@ -78,7 +84,8 @@ def run_simulation_for_event(event, global_context):
 
     if len(global_context.global_queue) <= 1:
         print("初始化队列，执行强制post")
-        selected_agents = random.sample(agents, 2)
+        online_agents = [agent for agent in agents if agent.online]
+        selected_agents = random.sample(online_agents, min(2, len(online_agents)))
         for agent in selected_agents:
             tweet_content, tweet_hash_id = agent.force_post_tweet(event)
             print('强制推文：', tweet_content)
@@ -144,14 +151,16 @@ def print_max_depth(agents, tweets, global_queue):
     return max_depth
 
 
-def process(event, current_depth):
+def process(event, current_depth, output_dir="Output"):
+    get_client()
     global_context = GlobalContext(event)
 
     event_hash = md5_hash(event)
-    agents_file = f'Output/Agents/agents_{event_hash}.json'
-    tweets_file = f'Output/Tweets/tweets_{event_hash}.json'
-    global_context_file = f'Output/GlobalContext/global_queue_{event_hash}.json'
-    virtual_time_file = f'Output/GlobalContext/virtual_time_{event_hash}.json'
+    output_dir = Path(output_dir)
+    agents_file = output_dir / "Agents" / f"agents_{event_hash}.json"
+    tweets_file = output_dir / "Tweets" / f"tweets_{event_hash}.json"
+    global_context_file = output_dir / "GlobalContext" / f"global_queue_{event_hash}.json"
+    virtual_time_file = output_dir / "GlobalContext" / f"virtual_time_{event_hash}.json"
 
     if os.path.exists(agents_file):
         agents = load_agents(agents_file, global_context)
@@ -176,7 +185,6 @@ def process(event, current_depth):
         global_context.virtual_time = VirtualTime(start_time=datetime(2024, 1, 1, 9, 0))
 
     init_depth(current_depth)
-    debug_depth = get_depth()
 
     agents = filter_agent_experiences(agents, get_depth())
     tweets = filter_data_by_depth(tweets, get_depth())
@@ -184,71 +192,53 @@ def process(event, current_depth):
     global_context.tweet_log = tweets
 
     run_simulation_for_event(event, global_context)
+    for directory in (agents_file.parent, tweets_file.parent, global_context_file.parent):
+        directory.mkdir(parents=True, exist_ok=True)
     save_simulation_data(agents, agents_file, global_context, global_context_file, tweets_file, virtual_time_file)
 
 
 def add_post_to_queue(event, content, author):
-    global_context = GlobalContext(event)
-
     event_hash = md5_hash(event)
-    agents_file = f'Output/Agents/agents_{event_hash}.json'
+    create_data(event_hash)
     tweets_file = f'Output/Tweets/tweets_{event_hash}.json'
-    global_context_file = f'Output/GlobalContext/global_queue_{event_hash}.json'
-    virtual_time_file = f'Output/GlobalContext/virtual_time_{event_hash}.json'
+    queue_file = f'Output/GlobalContext/global_queue_{event_hash}.json'
+    time_file = f'Output/GlobalContext/virtual_time_{event_hash}.json'
 
-    if os.path.exists(agents_file):
-        agents = load_agents(agents_file, global_context)
-    else:
-        agents = initialize_agents(default_agents_list, global_context)
+    tweets = Tweet.load_tweets(tweets_file)
+    context = load_global_context_queue(GlobalContext(event), queue_file)
+    current_time = load_virtual_time(time_file).get_current_time()
+    stage = max((post.depth for post in tweets), default=0)
+    post_id = Tweet.generate_hash_id(content, current_time)
+    tweets.append(Tweet(content, author, current_time, hash_id=post_id, depth=stage))
+    context.global_queue.appendleft((content, current_time, post_id, stage))
+    Tweet.save_tweets(tweets, tweets_file)
+    save_global_context_queue(context, queue_file)
 
-    global_context.agents = agents
 
-    if os.path.exists(tweets_file):
-        tweets = Tweet.load_tweets(tweets_file)
-    else:
-        tweets = []
-
-    if os.path.exists(global_context_file):
-        load_global_context_queue(global_context, global_context_file)
-    else:
-        global_context.global_queue = deque()
-
-    if os.path.exists(virtual_time_file):
-        global_context.virtual_time = load_virtual_time(virtual_time_file)
-    else:
-        global_context.virtual_time = VirtualTime(start_time=datetime(2024, 1, 1, 9, 0))
-
-    current_time = global_context.virtual_time.get_current_time()
-    new_hash_id = Tweet.generate_hash_id(content, current_time)
-
-    new_tweet = Tweet(content, author, current_time, hash_id=new_hash_id)
-    global_context.tweet_log = tweets
-    global_context.tweet_log.append(new_tweet)
-
-    global_context.global_queue.appendleft((content, current_time, new_hash_id, get_depth()))
-
-    print(f"Added new post to queue: {content} by {author} at {current_time}")
-
-    save_simulation_data(agents, agents_file, global_context, global_context_file, tweets_file, virtual_time_file)
+def initial_agent_record(properties, online=True):
+    return {
+        **{key: properties.get(key) for key in ('name', 'occupation', 'experience', 'character', 'interest')},
+        'has_posted_new_tweet': False, 'feelings': {}, 'mood': '', 'online': online,
+        'global_context': None, 'experiences': {},
+    }
 
 
 def create_data(event_hash):
-    agents_file = f'Output/Agents/agents_{event_hash}.json'
-    tweets_file = f'Output/Tweets/tweets_{event_hash}.json'
-    global_context_file = f'Output/GlobalContext/global_queue_{event_hash}.json'
-    virtual_time_file = f'Output/GlobalContext/virtual_time_{event_hash}.json'
-
-    agents = initialize_agents(default_agents_list, GlobalContext(""))
-    save_agents(agents, agents_file)
-
-    with open(tweets_file, 'w', encoding='utf-8') as f:
-        json.dump([], f, ensure_ascii=False, indent=4)
-
-    with open(global_context_file, 'w', encoding='utf-8') as f:
-        json.dump([], f, ensure_ascii=False, indent=4)
-
-    virtual_time = VirtualTime(start_time=datetime(2024, 1, 1, 9, 0))
-    save_virtual_time(virtual_time, virtual_time_file)
+    """Initialize missing checkpoint files without loading generation dependencies."""
+    initial = {
+        f'Output/Agents/agents_{event_hash}.json': [initial_agent_record(a) for a in default_agents_list],
+        f'Output/Tweets/tweets_{event_hash}.json': [],
+        f'Output/GlobalContext/global_queue_{event_hash}.json': [],
+        f'Output/GlobalContext/virtual_time_{event_hash}.json': VirtualTime(datetime(2024, 1, 1, 9, 0)).to_dict(),
+    }
+    for filename, data in initial.items():
+        path = Path(filename)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with path.open('x', encoding='utf-8') as f:
+                json.dump(data, f, ensure_ascii=False, indent=4)
+        except FileExistsError:
+            continue
 
 
 def ask_agent(event, agent_name, role_name):
@@ -366,14 +356,35 @@ def ask_agent(event, agent_name, role_name):
     return responses
 
 
+def main():
+    parser = argparse.ArgumentParser(description="Run one stage of a FEMA simulation.")
+    selection = parser.add_mutually_exclusive_group(required=True)
+    selection.add_argument("--list-events", action="store_true", help="list the bundled events and exit")
+    selection.add_argument("--event-index", type=int, help="one-based index from --list-events")
+    selection.add_argument("--event", help="custom event text")
+    parser.add_argument("--depth", type=int, default=1, help="stage to generate (default: 1)")
+    parser.add_argument("--output-dir", type=Path, default=Path("runs"), help="checkpoint directory (default: runs)")
+    args = parser.parse_args()
+
+    if args.event is None:
+        events = load_test_events(Path(__file__).resolve().parent / "Output" / "events.txt")
+        if args.list_events:
+            for index, event in enumerate(events, start=1):
+                print(f"{index:2}. {event}")
+            return
+        if not 1 <= args.event_index <= len(events):
+            parser.error(f"--event-index must be between 1 and {len(events)}")
+        event = events[args.event_index - 1]
+    else:
+        event = args.event.strip()
+    if not event or args.depth < 1:
+        parser.error("provide nonempty event text and a positive --depth")
+    try:
+        process(event, args.depth, args.output_dir)
+    except SimulationSetupError as exc:
+        parser.exit(1, f"{exc}\n")
+    print(f"Saved stage {args.depth} under {args.output_dir.resolve()} (event ID {md5_hash(event)}).")
+
+
 if __name__ == "__main__":
-    events_file = 'Output/events.txt'
-    with open(events_file, 'r', encoding='utf-8') as f:
-        events = [line.strip() for line in f.readlines()]
-
-    current_depth = 5
-    process(events[11], current_depth)
-
-    # Example usage of asking an agent multiple questions
-    # responses = ask_agent(events[15], "Conspiracy_Craig", "Artful_Alan")
-    # print(f"Responses: {responses}")
+    main()
