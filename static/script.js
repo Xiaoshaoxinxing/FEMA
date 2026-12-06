@@ -183,9 +183,8 @@ async function working(task) {
     }
 }
 function endpoint(route) {
-    const index = indexOfEvent();
-    if (index < 0) throw Error('Choose a topic first.');
-    return '/api/' + route + '?project_name=' + (index + 1);
+    if (indexOfEvent() < 0) throw Error('Choose a topic first.');
+    return '/api/' + route + '?event=' + encodeURIComponent(state.event);
 }
 async function loadEvent(event, reset = true) {
     const data = await api('/api/event_data?view=feed', { event });
@@ -227,7 +226,7 @@ function setStage(value) {
                 'arrow-right',
                 () =>
                     working(async () => {
-                        await api(endpoint('simulate'), { depth: next });
+                        await api(endpoint('simulate'), { depth: next, previous_depth: state.max_depth });
                         await loadEvent(state.event);
                         closeDialog();
                     }),
@@ -520,7 +519,7 @@ function postMenu(post) {
             );
             showDialog(
                 'Delete this post?',
-                el('p', 'subtle', 'The post and its discussion thread will disappear from this feed.'),
+                el('p', 'subtle', 'This permanently deletes the post and all its replies from this topic.'),
                 actions
             );
         },
@@ -599,8 +598,7 @@ function newTopic() {
             const value = topic.input.value.trim();
             if (!value || state.events.includes(value)) throw Error('Enter a new, distinct topic.');
             const next = [...state.events, value];
-            await api('/api/event_data?view=feed', { event: value });
-            await api('/api/events', { events: next });
+            await api('/api/events', { events: next, previous_events: state.events });
             state.events = next;
             await loadEvent(value);
             closeDialog();
@@ -620,7 +618,7 @@ function removeTopic(index) {
                 working(async () => {
                     const removed = state.events[index],
                         next = state.events.filter((_, i) => i !== index);
-                    await api('/api/events', { events: next });
+                    await api('/api/events', { events: next, previous_events: state.events });
                     state.events = next;
                     if (removed === state.event && next.length) await loadEvent(next[0]);
                     else if (removed === state.event) {

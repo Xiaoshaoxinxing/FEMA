@@ -37,7 +37,6 @@ class Tweet:
 
     @classmethod
     def from_dict(cls, data):
-        global global_depth_flag
         tweet = cls(data['content'], data['author'], data['tweet_time'], data['hash_id'])
         tweet.likes = data['likes']
         tweet.hash_id = data.get('hash_id')

@@ -1,6 +1,11 @@
 import json
 import os
+from collections import defaultdict
+from contextlib import contextmanager
+from functools import wraps
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+from threading import Lock, RLock
 
 from flask import Flask, request, render_template, jsonify
 
@@ -8,48 +13,52 @@ from llm_base import SimulationSetupError
 from main import add_post_to_queue, create_data, initial_agent_record, md5_hash, process
 
 app = Flask(__name__)
+events_lock = RLock()
+archive_locks = {}
+
+
+def archive_lock(event_id):
+    with events_lock:
+        return archive_locks.setdefault(event_id, Lock())
 
 
 def load_tweets(filename):
-    if os.path.exists(filename):
-        with open(filename, 'r', encoding='utf-8') as f:
-            return preprocess_tweets(json.load(f))
-    return [], 0
-
-
-def load_tweets_with_comments(filename):
-    if os.path.exists(filename):
-        with open(filename, 'r', encoding='utf-8') as f:
-            return preprocess_tweets(json.load(f), True)
-    return [], 0
+    return preprocess_tweets(load_records(filename))
 
 
 def load_events(filename):
-    if os.path.exists(filename):
-        with open(filename, 'r', encoding='utf-8') as f:
-            return [line.strip() for line in f]
+    with events_lock:
+        if os.path.exists(filename):
+            with open(filename, 'r', encoding='utf-8') as f:
+                return [line.strip() for line in f]
     return []
 
 
-def save_events(filename, events):
-    with open(filename, 'w', encoding='utf-8') as f:
-        for event in events:
-            f.write(event + '\n')
+@contextmanager
+def atomic_writer(filename):
+    f = NamedTemporaryFile(mode='w', encoding='utf-8', dir=Path(filename).parent, delete=False)
+    tmp = Path(f.name)
+    try:
+        with f:
+            yield f
+        tmp.replace(filename)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
-def load_agents(filename):
+def load_records(filename):
     if os.path.exists(filename):
         with open(filename, 'r', encoding='utf-8') as f:
             return json.load(f)
     return []
 
 
-def save_agents(filename, agents):
-    with open(filename, 'w', encoding='utf-8') as f:
-        json.dump(agents, f, ensure_ascii=False, indent=4)
+def save_records(filename, records):
+    with atomic_writer(filename) as f:
+        json.dump(records, f, ensure_ascii=False, indent=4)
 
 
-def preprocess_tweets(tweets, individual_comment=False):
+def preprocess_tweets(tweets):
     tweet_dict = {}
     root_tweets = []
     max_depth = 0
@@ -61,23 +70,12 @@ def preprocess_tweets(tweets, individual_comment=False):
             max_depth = tweet['depth']
 
     for tweet in tweets:
-        if not individual_comment:
-            if tweet['reply_to_hash_id'] is None:
-                root_tweets.append(tweet)
-            else:
-                parent_tweet = tweet_dict.get(tweet['reply_to_hash_id'])
-                if parent_tweet:
-                    parent_tweet['comments'].append(tweet)
-                else:
-                    print(f"Warning: Parent tweet with hash_id {tweet['reply_to_hash_id']} not found.")
-        else:
+        if tweet['reply_to_hash_id'] is None:
             root_tweets.append(tweet)
-            if tweet['reply_to_hash_id'] is not None:
-                parent_tweet = tweet_dict.get(tweet['reply_to_hash_id'])
-                if parent_tweet:
-                    parent_tweet['comments'].append(tweet)
-                else:
-                    print(f"Warning: Parent tweet with hash_id {tweet['reply_to_hash_id']} not found.")
+        else:
+            parent = tweet_dict.get(tweet['reply_to_hash_id'])
+            if parent:
+                parent['comments'].append(tweet)
 
     for tweet in root_tweets:
         tweet['total_comments'] = count_comments(tweet)
@@ -92,9 +90,10 @@ def count_comments(tweet):
     return total
 
 
-project_tweets_file = 'Output/Tweets/tweets_4dd1419ab4d3b7ffa58d346f2967fdad.json'
+legacy_project_id = '4dd1419ab4d3b7ffa58d346f2967fdad'
+project_tweets_file = f'Output/Tweets/tweets_{legacy_project_id}.json'
 project_events_file = 'Output/events.txt'
-project_agents_file = 'Output/Agents/agents_4dd1419ab4d3b7ffa58d346f2967fdad.json'
+project_agents_file = f'Output/Agents/agents_{legacy_project_id}.json'
 featured_event = "Which tastes better: sweet zongzi or savory zongzi?"
 profile_fields = ('name', 'occupation', 'experience', 'character', 'interest')
 with (Path(__file__).parent / 'static/media/avatars/profiles.json').open(encoding='utf-8') as f:
@@ -137,8 +136,9 @@ def show_project_tweets(project_name):
 
 
 def render_project(events, event, project_name):
-    tweets, max_depth = load_tweets(f'Output/Tweets/tweets_{project_name}.json')
-    agents = load_agents(f'Output/Agents/agents_{project_name}.json')
+    with archive_lock(project_name):
+        tweets, max_depth = load_tweets(f'Output/Tweets/tweets_{project_name}.json')
+        agents = load_records(f'Output/Agents/agents_{project_name}.json')
     return render_feed(events, event, tweets, agents, max_depth)
 
 
@@ -147,20 +147,31 @@ def show_tweets():
     tweets_json = request.json
     tweets, max_depth = preprocess_tweets(tweets_json)
     events = load_events(project_events_file)
-    agents = load_agents(project_agents_file)
+    with archive_lock(legacy_project_id):
+        agents = load_records(project_agents_file)
     return render_feed(events, None, tweets, agents, max_depth)
 
 
 @app.route('/api/tweets', methods=['GET'])
 def get_tweets():
-    tweets, max_depth = load_tweets(project_tweets_file)
+    with archive_lock(legacy_project_id):
+        tweets, max_depth = load_tweets(project_tweets_file)
     return jsonify(tweets)
 
 
 @app.route('/api/events', methods=['POST'])
 def save_events_api():
-    events = request.json.get('events', [])
-    save_events(project_events_file, events)
+    data = request.json
+    events = data.get('events')
+    if (not isinstance(events, list)
+            or any(not isinstance(e, str) or not e or e != e.strip() or e.splitlines() != [e] for e in events)
+            or len(events) != len(set(events))):
+        return jsonify(error="Enter a unique, single-line name for each topic."), 400
+    with events_lock:
+        if 'previous_events' in data and data['previous_events'] != load_events(project_events_file):
+            return jsonify(error="The topic list changed. Reload the page and try again."), 409
+        with atomic_writer(project_events_file) as f:
+            f.writelines(event + '\n' for event in events)
     return jsonify({"message": "Events saved successfully!"})
 
 
@@ -168,40 +179,50 @@ def save_events_api():
 def get_event_data():
     event = request.json.get('event', '')
     if isinstance(event, int):
-        event = get_line_from_file('Output/events.txt', event)
+        events = load_events(project_events_file)
+        if not 1 <= event <= len(events):
+            return jsonify(error="Choose an existing topic."), 400
+        event = events[event - 1]
+    if not isinstance(event, str) or not event.strip():
+        return jsonify(error="Enter a topic."), 400
     event_hash = md5_hash(event)
-    print(f'hash:{event_hash}')
     tweets_file = f'Output/Tweets/tweets_{event_hash}.json'
     agents_file = f'Output/Agents/agents_{event_hash}.json'
 
-    if not os.path.exists(tweets_file) or not os.path.exists(agents_file):
-        create_data(event_hash)
-
-    tweets, max_depth = load_tweets(tweets_file)
-    agents = load_agents(agents_file)
+    with archive_lock(event_hash):
+        if not os.path.exists(tweets_file) or not os.path.exists(agents_file):
+            create_data(event_hash)
+        tweets, max_depth = load_tweets(tweets_file)
+        agents = load_records(agents_file)
     if request.args.get('view') == 'feed':
         agents = public_profiles(agents)
     return jsonify({"tweets": tweets, "agents": agents, "max_depth": max_depth})
 
 
-def get_line_from_file(file_path, line_number):
-    with open(file_path, 'r', encoding='utf-8') as file:
-        for current_line_number, line in enumerate(file, start=1):
-            if current_line_number == line_number:
-                return line.strip()
-    raise ValueError("Line number is out of range")
+def with_selected_event(handler):
+    @wraps(handler)
+    def wrapped():
+        events = load_events(project_events_file)
+        event = request.args.get('event')
+        if event is None:  # Older clients select topics by one-based position.
+            index = request.args.get('project_name', type=int)
+            if index is None or not 1 <= index <= len(events):
+                return jsonify(error="Choose an existing topic."), 400
+            event = events[index - 1]
+        if event not in events:
+            return jsonify(error="This topic was removed. Reload the page to choose another."), 409
+        with archive_lock(md5_hash(event)):
+            return handler(event)
+    return wrapped
 
 
 @app.route('/api/update_agent', methods=['POST'])
-def update_agent():
+@with_selected_event
+def update_agent(event):
     data = request.json
-    project_name = request.args.get('project_name')
+    agents_file = f'Output/Agents/agents_{md5_hash(event)}.json'
 
-    content = md5_hash(get_line_from_file('Output/events.txt', int(project_name)))
-
-    agents_file = f'Output/Agents/agents_{content}.json'
-
-    agents = load_agents(agents_file)
+    agents = load_records(agents_file)
     for agent in agents:
         if agent['name'] == data.get('name'):
             for field in ('occupation', 'experience', 'character', 'interest', 'online'):
@@ -211,55 +232,47 @@ def update_agent():
     else:
         return jsonify({"error": "Agent not found in this discussion."}), 404
 
-    save_agents(agents_file, agents)
+    save_records(agents_file, agents)
     return jsonify({"message": "Agent updated successfully!"})
 
 
 @app.route('/api/delete_agent', methods=['POST'])
-def delete_agent():
+@with_selected_event
+def delete_agent(event):
     data = request.json
-    project_name = request.args.get('project_name')
+    agents_file = f'Output/Agents/agents_{md5_hash(event)}.json'
 
-    content = md5_hash(get_line_from_file('Output/events.txt', int(project_name)))
-
-    agents_file = f'Output/Agents/agents_{content}.json'
-
-    agents = load_agents(agents_file)
+    agents = load_records(agents_file)
     agent_name = data.get('name')
 
     agents = [agent for agent in agents if agent['name'] != agent_name]
 
-    save_agents(agents_file, agents)
+    save_records(agents_file, agents)
     return jsonify({"message": "Agent deleted successfully!"})
 
 
 @app.route('/api/add_agent', methods=['POST'])
-def add_agent():
+@with_selected_event
+def add_agent(event):
     data = request.json
-    project_name = request.args.get('project_name')
+    agents_file = f'Output/Agents/agents_{md5_hash(event)}.json'
 
-    content = md5_hash(get_line_from_file('Output/events.txt', int(project_name)))
-
-    agents_file = f'Output/Agents/agents_{content}.json'
-
-    agents = load_agents(agents_file)
+    agents = load_records(agents_file)
     if not data.get('name') or any(agent['name'] == data['name'] for agent in agents):
         return jsonify({"error": "Choose a unique name for this agent."}), 400
     agents.append(initial_agent_record(data, online=False))
 
-    save_agents(agents_file, agents)
+    save_records(agents_file, agents)
     return jsonify({"message": "Agent added successfully!"})
 
 
 @app.route('/api/toggle_online_agent', methods=['POST'])
-def toggle_online_agent():
+@with_selected_event
+def toggle_online_agent(event):
     data = request.json
-    project_name = request.args.get('project_name')
+    agents_file = f'Output/Agents/agents_{md5_hash(event)}.json'
 
-    content = md5_hash(get_line_from_file('Output/events.txt', int(project_name)))
-    agents_file = f'Output/Agents/agents_{content}.json'
-
-    agents = load_agents(agents_file)
+    agents = load_records(agents_file)
     agent_name = data.get('name')
     online_status = data.get('online')
 
@@ -268,58 +281,80 @@ def toggle_online_agent():
             agent['online'] = online_status
             break
 
-    save_agents(agents_file, agents)
+    save_records(agents_file, agents)
     return jsonify({"message": "Agent online status updated successfully!"})
 
 
 @app.route('/api/simulate', methods=['POST'])
-def simulate():
+@with_selected_event
+def simulate(event):
     data = request.json
-    current_depth = data.get('depth')
-
-    project_name = request.args.get('project_name')
-    event_content = get_line_from_file('Output/events.txt', int(project_name))
+    try:
+        current_depth = int(data['depth'])
+        if current_depth < 1:
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
+        return jsonify(error="Choose a positive stage number."), 400
+    if 'previous_depth' in data:
+        tweets = load_records(f'Output/Tweets/tweets_{md5_hash(event)}.json')
+        saved_depth = max((tweet['depth'] for tweet in tweets), default=0)
+        if data['previous_depth'] != saved_depth or current_depth != saved_depth + 1:
+            return jsonify(error="The stage changed. Reload the topic before generating another stage."), 409
 
     try:
-        result = process(event_content, int(current_depth))
+        result = process(event, current_depth)
     except SimulationSetupError as exc:
         return jsonify({"error": str(exc)}), 503
 
-    print(f'Simulation completed for event: {event_content} at depth: {current_depth}')
+    print(f'Simulation completed for event: {event} at depth: {current_depth}')
 
     return jsonify({"message": "Simulation completed!", "result": result})
 
 
 @app.route('/api/add_post_to_queue', methods=['POST'])
-def add_post():
+@with_selected_event
+def add_post(event):
     data = request.json
-    project_name = request.args.get('project_name')
     author = data.get('author')
     content = data.get('content')
 
-    event_name = get_line_from_file('Output/events.txt', int(project_name))
-
-    # Call the method from main.py to add the post to the queue
-    add_post_to_queue(event_name, content, author)
+    add_post_to_queue(event, content, author)
 
     return jsonify({"message": "Post added successfully!"})
 
 
 @app.route('/api/delete_post', methods=['POST'])
-def delete_post():
-    data = request.json
-    project_name = md5_hash(get_line_from_file('Output/events.txt', int(request.args.get('project_name'))))
-    hash_id = data.get('hash_id')
+@with_selected_event
+def delete_post(event):
+    hash_id = request.json.get('hash_id')
+    if not isinstance(hash_id, str) or not hash_id:
+        return jsonify(error="Choose a post to delete."), 400
+    event_id = md5_hash(event)
+    tweets_file = f'Output/Tweets/tweets_{event_id}.json'
+    queue_file = f'Output/GlobalContext/global_queue_{event_id}.json'
+    tweets = load_records(tweets_file)
+    children = defaultdict(list)
+    for tweet in tweets:
+        children[tweet['reply_to_hash_id']].append(tweet['hash_id'])
+    removed = set()
+    pending = [hash_id]
+    while pending:
+        current = pending.pop()
+        if current not in removed:
+            removed.add(current)
+            pending.extend(children.get(current, ()))
 
-    tweets_file = f'Output/Tweets/tweets_{project_name}.json'
-    tweets, max_depth = load_tweets_with_comments(tweets_file)
-
-    # Filter out the tweet with the matching hash_id
-    updated_tweets = [tweet for tweet in tweets if tweet['hash_id'] != hash_id]
-
-    # Save the updated tweets back to the JSON file
-    with open(tweets_file, 'w', encoding='utf-8') as f:
-        json.dump(updated_tweets, f, ensure_ascii=False, indent=4)
+    # Keep the parent links available for a retry until the queue has been updated.
+    queue = load_records(queue_file)
+    remaining_queue = [entry for entry in queue if entry[2] not in removed]
+    if len(remaining_queue) != len(queue):
+        save_records(queue_file, remaining_queue)
+    remaining_tweets = [tweet for tweet in tweets if tweet['hash_id'] not in removed]
+    if len(remaining_tweets) != len(tweets):
+        for tweet in remaining_tweets:
+            tweet.pop('comments', None)
+            tweet.pop('total_comments', None)
+        save_records(tweets_file, remaining_tweets)
 
     return jsonify({"message": "Post deleted successfully!"})
 
