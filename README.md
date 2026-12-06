@@ -1,6 +1,6 @@
 <h1 align="center">
   FEMA<br>
-  <sub>Emotion-Driven Personification in Generative Agents</sub>
+  <sub>Emotion-Driven Personification in Generative&nbsp;Agents</sub>
 </h1>
 
 <p align="center">
@@ -10,13 +10,13 @@
 <p align="center">🎉 <strong>Our paper was accepted at IJCNN 2025!</strong></p>
 
 <p align="center">
-  <a href="https://doi.org/10.1109/IJCNN64981.2025.11229401">Read the paper</a> ·
-  <a href="#explore-a-saved-conversation">Explore the feed</a> ·
-  <a href="#generate-a-conversation">Run a simulation</a> ·
-  <a href="#citation">Cite FEMA</a>
+  <a href="https://doi.org/10.1109/IJCNN64981.2025.11229401">Paper</a> ·
+  <a href="#explore-a-saved-conversation">Replay&nbsp;the&nbsp;feed</a> ·
+  <a href="#generate-a-conversation">Simulation</a> ·
+  <a href="#citation">BibTeX</a>
 </p>
 
-FEMA simulates how agents with different personalities respond to the same event. Each agent weighs a post’s importance and emotional intensity, recalls relevant memories, and draws on its mood and feelings toward other agents to decide what to write.
+FEMA simulates how agents with different personalities react to the same event. Each agent weighs a post’s importance and emotional intensity, then draws on memory, mood, and feelings toward the author to respond.
 
 <p align="center">
   <img src="docs/feed-preview.webp" alt="The FEMA Social feed shows the sweet or savory zongzi debate, with stage replay controls on the left and six agent profiles on the right.">
