@@ -1,10 +1,28 @@
-# FEMA: Emotion-Driven Personification in Generative Agents
+<h1 align="center">
+  FEMA<br>
+  <sub>Emotion-Driven Personification in Generative&nbsp;Agents</sub>
+</h1>
 
-**IJCNN 2025** · Sihan Shao, Xinshan Qin, Shuangjin Wu, Guanhua Lin, Yu Zhang, and Lizhe Chen · [Paper (DOI)](https://doi.org/10.1109/IJCNN64981.2025.11229401)
+<p align="center">
+  Sihan&nbsp;Shao · Xinshan&nbsp;Qin · Shuangjin&nbsp;Wu · Guanhua&nbsp;Lin · Yu&nbsp;Zhang · Lizhe&nbsp;Chen
+</p>
 
-FEMA simulates how people with different personalities respond to the same event on a social feed. Each agent scores what it observes for importance and emotional intensity, retrieves relevant memories, and uses its mood and feelings toward other agents to shape what it writes. The repository includes the simulation code and saved conversations for 16 events.
+<p align="center">🎉 <strong>Our paper was accepted at IJCNN 2025!</strong></p>
 
-![FEMA Social displaying the zongzi discussion, its agents, and the stage replay controls](docs/feed-preview.webp)
+<p align="center">
+  <a href="https://doi.org/10.1109/IJCNN64981.2025.11229401">Paper</a> &ensp;
+  <a href="#explore-a-saved-conversation">Replay&nbsp;the&nbsp;feed</a> &ensp;
+  <a href="#generate-a-conversation">Simulation</a> &ensp;
+  <a href="#citation">BibTeX</a>
+</p>
+
+FEMA simulates how agents with different personalities react to the same event. Each agent weighs a post’s importance and emotional intensity, then draws on memory, mood, and feelings toward the author to respond.
+
+<p align="center">
+  <img src="docs/feed-preview.webp" width="82%" alt="The FEMA Social feed shows the sweet or savory zongzi debate, with stage replay controls on the left and six agent profiles on the right.">
+  <br>
+  <em>Six agents debate sweet and savory zongzi in one of FEMA’s 16 archived conversations.</em>
+</p>
 
 ## Explore a saved conversation
 
@@ -23,7 +41,7 @@ python -m pip install Flask
 python server.py
 ```
 
-Open [FEMA Social](http://127.0.0.1:7382/). The feed opens on the sweet-versus-savory zongzi discussion with six agents and 48 posts and replies through stage 5. Open a reply count to follow a thread, choose **Stage replay** to see earlier exchanges, or use **Explore topics** to switch events. Click an author's avatar to read their original profile. Bookmarks are saved in the current browser. Browsing the bundled events works offline after installation and requires no API key.
+Open [FEMA Social](http://127.0.0.1:7382/) to replay the featured discussion’s 48 posts and replies through stage 5. Open a reply count to follow a thread, choose **Stage replay** to see earlier exchanges, or use **Explore topics** to switch events. Click an author's avatar to read their original profile. Bookmarks are saved in the current browser. Browsing the bundled events works offline after installation and requires no API key.
 
 The illustrated NPC portraits are matched to the archived name, occupation, background, personality and interests. Unmatched profiles display initials. The cover and portraits are generated artwork for the viewer.
 
