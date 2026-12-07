@@ -371,7 +371,7 @@ function stageDialog() {
 
 function searchBranch(post) {
     const children = post.comments.map(searchBranch).filter(Boolean);
-    const matches = (authorFilter === undefined || post.author === authorFilter) &&
+    const matches = post.depth <= state.stage && (authorFilter === undefined || post.author === authorFilter) &&
         [post.author, cleanName(post.author), post.content].some(v =>
             String(v || '').toLowerCase().includes(state.query));
     return matches || children.length ? { ...post, comments: children } : null;
@@ -439,7 +439,7 @@ function confirmGeneration(next) {
         'This calls your configured chat model and saves the next stage in this local experiment.'), actions);
 }
 function countReplies(post) {
-    return post.comments.reduce((sum, child) => sum + 1 + countReplies(child), 0);
+    return post.comments.reduce((sum, child) => sum + Number(child.depth <= state.stage) + countReplies(child), 0);
 }
 function savedIndex(post) {
     return saved.findIndex((item) => item.topic === state.event && item.id === post.hash_id);
@@ -454,7 +454,7 @@ function saveList(next) {
         return false;
     }
 }
-function bookmark(post) {
+function bookmark(post, control) {
     const index = savedIndex(post);
     const next =
         index < 0
@@ -464,15 +464,22 @@ function bookmark(post) {
               ]
             : saved.filter((_, i) => i !== index);
     if (saveList(next)) {
-        renderPosts();
+        setBookmarkState(control, index < 0);
         notice(index < 0 ? 'Post saved on this device.' : 'Bookmark removed.');
     }
 }
-function bookmarkButton(post) {
-    const marked = savedIndex(post) >= 0;
-    const node = button(marked ? 'Remove bookmark' : 'Save post', marked ? 'bookmark-fill' : 'bookmark',
-        () => bookmark(post), 'action bookmark', true);
+function setBookmarkState(node, marked) {
+    const label = marked ? 'Remove bookmark' : 'Save post';
+    node.title = label;
+    node.setAttribute('aria-label', label);
     node.setAttribute('aria-pressed', String(marked));
+    node.replaceChildren(icon(marked ? 'bookmark-fill' : 'bookmark'));
+}
+function bookmarkButton(post) {
+    const node = el('button', 'action bookmark');
+    node.type = 'button';
+    node.addEventListener('click', () => bookmark(post, node));
+    setBookmarkState(node, savedIndex(post) >= 0);
     return node;
 }
 function shareButton(post) {
@@ -500,16 +507,29 @@ function authorNode(name, compact = false) {
     node.append(avatar(name), info);
     return node;
 }
+function laterParentLink(post) {
+    const kind = post.reply_to_hash_id ? 'reply' : 'post';
+    return button('View parent ' + kind + ' in stage ' + post.depth, 'layers',
+        () => jumpTo(post.hash_id), 'soft-button');
+}
+function threadNode(replies) {
+    const thread = el('div', 'thread');
+    thread.append(...replies.map(reply => replyNode(reply, 0)));
+    return thread;
+}
 function replyNode(reply, level) {
     const node = el('div', 'reply');
-    identifyPost(node, reply);
-    const head = el('div', 'thread-head');
-    head.append(authorNode(reply.author, true), timeLabel(reply.tweet_time));
-    if (indexOfEvent() >= 0) head.append(shareButton(reply), bookmarkButton(reply));
-    node.append(head);
-    const content = el('p');
-    content.append(richText(reply.content));
-    node.append(content);
+    if (reply.depth > state.stage) {
+        node.append(laterParentLink(reply));
+    } else {
+        identifyPost(node, reply);
+        const head = el('div', 'thread-head');
+        head.append(authorNode(reply.author, true), timeLabel(reply.tweet_time));
+        if (indexOfEvent() >= 0) head.append(shareButton(reply), bookmarkButton(reply));
+        const content = el('p');
+        content.append(richText(reply.content));
+        node.append(head, content);
+    }
     for (const child of reply.comments) {
         const nested = replyNode(child, level + 1);
         if (level >= 2) nested.style.marginLeft = '-8px';
@@ -519,6 +539,10 @@ function replyNode(reply, level) {
 }
 function postNode(post, fullThread) {
     const card = el('article', 'post');
+    if (post.depth > state.stage) {
+        card.append(laterParentLink(post), threadNode(post.comments));
+        return card;
+    }
     identifyPost(card, post);
     const byline = el('div', 'post-byline');
     const meta = el('div', 'post-time');
@@ -574,17 +598,15 @@ function postNode(post, fullThread) {
         actions.append(bookmarkButton(post), shareButton(post));
     }
     card.append(byline, body, actions);
-    if (post.comments.length && open) {
-        const thread = el('div', 'thread');
-        thread.append(...post.comments.map((child) => replyNode(child, 0)));
-        card.append(thread);
-    }
+    if (post.comments.length && open) card.append(threadNode(post.comments));
     return card;
 }
 function renderPosts() {
-    const posts = state.tweets.filter(p => p.depth <= state.stage).map(visibleAtStage);
-    if (state.sort === 'latest')
-        posts.sort((a, b) => String(b.tweet_time).localeCompare(String(a.tweet_time)));
+    const posts = state.tweets.map(visibleAtStage).filter(Boolean);
+    if (state.sort === 'latest') {
+        // Posts published in the same simulation minute are newest in reverse insertion order.
+        posts.reverse().sort((a, b) => String(b.tweet_time).localeCompare(String(a.tweet_time)));
+    }
     if (state.sort === 'likes') posts.sort((a, b) => (b.likes?.length || 0) - (a.likes?.length || 0));
     const cards = [];
     const filtering = state.query || authorFilter !== undefined;
@@ -622,8 +644,7 @@ function render() {
     meta.replaceChildren();
     const stack = el('span', 'avatar-stack');
     for (const agent of state.agents.slice(0, 3)) stack.append(avatar(agent.name, agent));
-    const posts = state.tweets.filter((t) => t.depth <= state.stage);
-    const entries = posts.reduce((n, t) => n + 1 + countReplies(visibleAtStage(t)), 0);
+    const entries = Array.from(postIndex.values()).filter(({ post }) => post.depth <= state.stage).length;
     meta.append(
         stack,
         el('span', '', quantity(state.agents.length, 'agent')),
@@ -658,10 +679,10 @@ function render() {
     renderPosts();
 }
 function visibleAtStage(post) {
-    return {
-        ...post,
-        comments: (post.comments || []).filter((p) => p.depth <= state.stage).map(visibleAtStage),
-    };
+    // Some archived replies were recorded at an earlier stage than their parent.
+    const comments = (post.comments || []).map(visibleAtStage).filter(Boolean);
+    if (post.depth > state.stage && !comments.length) return null;
+    return { ...post, comments };
 }
 
 function postMenu(post) {
