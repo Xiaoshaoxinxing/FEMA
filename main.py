@@ -197,17 +197,19 @@ def process(event, current_depth, output_dir="Output"):
     save_simulation_data(agents, agents_file, global_context, global_context_file, tweets_file, virtual_time_file)
 
 
-def add_post_to_queue(event, content, author):
+def add_post_to_queue(event, content, author, output_dir="Output", stage=None):
     event_hash = md5_hash(event)
-    create_data(event_hash)
-    tweets_file = f'Output/Tweets/tweets_{event_hash}.json'
-    queue_file = f'Output/GlobalContext/global_queue_{event_hash}.json'
-    time_file = f'Output/GlobalContext/virtual_time_{event_hash}.json'
+    output_dir = Path(output_dir)
+    create_data(event_hash, output_dir)
+    tweets_file = output_dir / 'Tweets' / f'tweets_{event_hash}.json'
+    queue_file = output_dir / 'GlobalContext' / f'global_queue_{event_hash}.json'
+    time_file = output_dir / 'GlobalContext' / f'virtual_time_{event_hash}.json'
 
     tweets = Tweet.load_tweets(tweets_file)
     context = load_global_context_queue(GlobalContext(event), queue_file)
     current_time = load_virtual_time(time_file).get_current_time()
-    stage = max((post.depth for post in tweets), default=0)
+    if stage is None:
+        stage = max((post.depth for post in tweets), default=0)
     post_id = Tweet.generate_hash_id(content, current_time)
     tweets.append(Tweet(content, author, current_time, hash_id=post_id, depth=stage))
     context.global_queue.appendleft((content, current_time, post_id, stage))
@@ -223,16 +225,16 @@ def initial_agent_record(properties, online=True):
     }
 
 
-def create_data(event_hash):
+def create_data(event_hash, output_dir="Output"):
     """Initialize missing checkpoint files without loading generation dependencies."""
     initial = {
-        f'Output/Agents/agents_{event_hash}.json': [initial_agent_record(a) for a in default_agents_list],
-        f'Output/Tweets/tweets_{event_hash}.json': [],
-        f'Output/GlobalContext/global_queue_{event_hash}.json': [],
-        f'Output/GlobalContext/virtual_time_{event_hash}.json': VirtualTime(datetime(2024, 1, 1, 9, 0)).to_dict(),
+        f'Agents/agents_{event_hash}.json': [initial_agent_record(a) for a in default_agents_list],
+        f'Tweets/tweets_{event_hash}.json': [],
+        f'GlobalContext/global_queue_{event_hash}.json': [],
+        f'GlobalContext/virtual_time_{event_hash}.json': VirtualTime(datetime(2024, 1, 1, 9, 0)).to_dict(),
     }
     for filename, data in initial.items():
-        path = Path(filename)
+        path = Path(output_dir) / filename
         path.parent.mkdir(parents=True, exist_ok=True)
         try:
             with path.open('x', encoding='utf-8') as f:

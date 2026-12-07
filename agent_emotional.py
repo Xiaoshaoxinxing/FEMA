@@ -101,7 +101,7 @@ class Agent:
                 reflections.append(reflection_memory)
 
         for agent in self.global_context.agents:
-            if (agent.name not in current_event) or agent.name == current_event:
+            if not agent.name or agent.name not in current_event or agent.name == current_event:
                 continue
             print(f"reflect: {agent.name}")
             feeling_prompt = (
@@ -665,7 +665,8 @@ class Agent:
                     global_context)
         agent.experiences = {k: Memory.from_dict(v) for k, v in data['experiences'].items()}
         agent.has_posted_new_tweet = data['has_posted_new_tweet']
-        agent.feelings = data['feelings']
+        feelings = data['feelings']
+        agent.feelings = {} if feelings in (None, 'None') else feelings
         agent.mood = data['mood']
         agent.online = data['online']
         return agent

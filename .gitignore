@@ -164,3 +164,4 @@ cython_debug/
 # Local simulation runs and downloaded model weights
 /runs/
 /Models/
+/tests/browser/node_modules/
