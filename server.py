@@ -6,9 +6,11 @@ from functools import wraps
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import Lock, RLock
+from uuid import UUID
 
-from flask import Flask, request, render_template, jsonify
+from flask import Flask, abort, g, jsonify, render_template, request, url_for
 
+from experiments import EXPERIMENTS, generate_stage, latest_checkpoint, new_experiment
 from llm_base import SimulationSetupError
 from main import add_post_to_queue, create_data, initial_agent_record, md5_hash, process
 
@@ -17,9 +19,36 @@ events_lock = RLock()
 archive_locks = {}
 
 
+@app.before_request
+def select_workspace():
+    g.experiment = None
+    value = (request.view_args or {}).get('experiment_id', request.args.get('experiment'))
+    if value is None:
+        return
+    try:
+        experiment_id = UUID(str(value))
+    except ValueError:
+        return jsonify(error="Unknown local experiment."), 404
+    folder = EXPERIMENTS / experiment_id.hex
+    if not (folder / 'experiment.json').is_file():
+        return jsonify(error="This local experiment could not be found."), 404
+    g.experiment = folder
+    g.experiment_meta = json.loads((folder / 'experiment.json').read_text(encoding='utf-8'))
+
+
+def topic_events():
+    if g.experiment:
+        return [g.experiment_meta['event']]
+    return load_events(project_events_file)
+
+
+def checkpoint():
+    return latest_checkpoint(g.experiment) if g.experiment else (Path('Output'), 0)
+
+
 def archive_lock(event_id):
     with events_lock:
-        return archive_locks.setdefault(event_id, Lock())
+        return archive_locks.setdefault((g.experiment, event_id), Lock())
 
 
 def load_tweets(filename):
@@ -111,35 +140,65 @@ def public_profiles(agents):
     return profiles
 
 
-def render_feed(events, event, tweets, agents, max_depth):
-    return render_template('index.html', feed={
-        'events': events, 'event': event, 'tweets': tweets,
-        'agents': public_profiles(agents), 'max_depth': max_depth,
-    })
+def read_topic(root, event_id, public=True, completed=0):
+    records = load_records(root / 'Tweets' / f'tweets_{event_id}.json')
+    if public:
+        fields = ('hash_id', 'reply_to_hash_id', 'content', 'author', 'tweet_time', 'likes', 'depth')
+        records = [{key: post[key] for key in fields if key in post} for post in records]
+    tweets, depth = preprocess_tweets(records)
+    agents = load_records(root / 'Agents' / f'agents_{event_id}.json')
+    return {'tweets': tweets, 'agents': public_profiles(agents) if public else agents,
+            'max_depth': max(depth, completed)}
+
+
+def render_feed(events, event, data, static_demo=False):
+    mode = 'static' if static_demo else ('experiment' if g.experiment else 'archive')
+    experiment_id = g.experiment.name if mode == 'experiment' else None
+    home = './' if static_demo else request.script_root + '/'
+    if experiment_id:
+        home = url_for('experiment_home', experiment_id=UUID(experiment_id))
+    asset_base = 'static/' if static_demo else url_for('static', filename='')
+    available = []
+    if not static_demo:
+        for path in EXPERIMENTS.glob('*/experiment.json'):
+            try:
+                identifier = UUID(path.parent.name)
+                meta = json.loads(path.read_text(encoding='utf-8'))
+                available.append({'event': meta['event'], 'created': meta['created'],
+                                  'url': url_for('experiment_home', experiment_id=identifier)})
+            except (ValueError, KeyError, TypeError, OSError):
+                continue  # Other runs in this directory may not be viewer experiments.
+        available.sort(key=lambda exp: exp['created'], reverse=True)
+    feed = {**data, 'events': events, 'event': event, 'topic_ids': {name: md5_hash(name) for name in events},
+            'mode': mode, 'home': home, 'assets': asset_base, 'experiment': experiment_id, 'experiments': available}
+    return render_template('index.html', feed=feed)
 
 
 @app.route('/')
 @app.route('/simulation')
-def show_default_tweets():
-    events = load_events(project_events_file)
+@app.route('/experiments/<uuid:experiment_id>/', endpoint='experiment_home')
+def show_default_tweets(experiment_id=None):
+    events = topic_events()
     event = featured_event if featured_event in events else next(iter(events), None)
     if event is None:
-        return render_feed(events, None, [], [], 0)
+        return render_feed(events, None, {'tweets': [], 'agents': [], 'max_depth': 0})
     return render_project(events, event, md5_hash(event))
 
 
 @app.route('/project/<project_name>')
 def show_project_tweets(project_name):
-    events = load_events(project_events_file)
+    if len(project_name) != 32 or any(c not in '0123456789abcdef' for c in project_name):
+        abort(404)
+    events = topic_events()
     event = next((name for name in events if md5_hash(name) == project_name), None)
     return render_project(events, event, project_name)
 
 
 def render_project(events, event, project_name):
     with archive_lock(project_name):
-        tweets, max_depth = load_tweets(f'Output/Tweets/tweets_{project_name}.json')
-        agents = load_records(f'Output/Agents/agents_{project_name}.json')
-    return render_feed(events, event, tweets, agents, max_depth)
+        root, completed = checkpoint()
+        data = read_topic(root, project_name, completed=completed)
+    return render_feed(events, event, data)
 
 
 @app.route('/tweets', methods=['POST'])
@@ -149,7 +208,7 @@ def show_tweets():
     events = load_events(project_events_file)
     with archive_lock(legacy_project_id):
         agents = load_records(project_agents_file)
-    return render_feed(events, None, tweets, agents, max_depth)
+    return render_feed(events, None, {'tweets': tweets, 'agents': public_profiles(agents), 'max_depth': max_depth})
 
 
 @app.route('/api/tweets', methods=['GET'])
@@ -161,6 +220,8 @@ def get_tweets():
 
 @app.route('/api/events', methods=['POST'])
 def save_events_api():
+    if g.experiment:
+        return jsonify(error="A local experiment has one discussion topic."), 400
     data = request.json
     events = data.get('events')
     if (not isinstance(events, list)
@@ -179,30 +240,50 @@ def save_events_api():
 def get_event_data():
     event = request.json.get('event', '')
     if isinstance(event, int):
-        events = load_events(project_events_file)
+        events = topic_events()
         if not 1 <= event <= len(events):
             return jsonify(error="Choose an existing topic."), 400
         event = events[event - 1]
     if not isinstance(event, str) or not event.strip():
         return jsonify(error="Enter a topic."), 400
     event_hash = md5_hash(event)
-    tweets_file = f'Output/Tweets/tweets_{event_hash}.json'
-    agents_file = f'Output/Agents/agents_{event_hash}.json'
-
+    public = request.args.get('view') == 'feed'
+    if (g.experiment or public) and event not in topic_events():
+        return jsonify(error="This topic is no longer in the list."), 404
     with archive_lock(event_hash):
-        if not os.path.exists(tweets_file) or not os.path.exists(agents_file):
-            create_data(event_hash)
-        tweets, max_depth = load_tweets(tweets_file)
-        agents = load_records(agents_file)
-    if request.args.get('view') == 'feed':
-        agents = public_profiles(agents)
-    return jsonify({"tweets": tweets, "agents": agents, "max_depth": max_depth})
+        root, completed = checkpoint()
+        if not public and (not (root / 'Agents' / f'agents_{event_hash}.json').is_file()
+                           or not (root / 'Tweets' / f'tweets_{event_hash}.json').is_file()):
+            create_data(event_hash, root)
+        data = read_topic(root, event_hash, public=public, completed=completed)
+    return jsonify(data)
+
+
+@app.post('/api/experiments')
+def start_experiment():
+    data = request.get_json()
+    event = data.get('event') if isinstance(data, dict) else None
+    if not isinstance(event, str) or not event.strip() or event.strip().splitlines() != [event.strip()]:
+        return jsonify(error="Enter a single-line discussion topic."), 400
+    event = event.strip()
+    if data.get('fresh') is True:
+        experiment_id = new_experiment(event)
+    else:
+        if event not in topic_events():
+            return jsonify(error="Choose a topic from the archive."), 404
+        key = md5_hash(event)
+        with archive_lock(key):
+            source, completed = checkpoint()
+            tweets = load_records(source / 'Tweets' / f'tweets_{key}.json')
+            depth = max((tweet['depth'] for tweet in tweets), default=0)
+            experiment_id = new_experiment(event, source, max(depth, completed))
+    return jsonify(url=url_for('experiment_home', experiment_id=experiment_id)), 201
 
 
 def with_selected_event(handler):
     @wraps(handler)
     def wrapped():
-        events = load_events(project_events_file)
+        events = topic_events()
         event = request.args.get('event')
         if event is None:  # Older clients select topics by one-based position.
             index = request.args.get('project_name', type=int)
@@ -220,7 +301,7 @@ def with_selected_event(handler):
 @with_selected_event
 def update_agent(event):
     data = request.json
-    agents_file = f'Output/Agents/agents_{md5_hash(event)}.json'
+    agents_file = checkpoint()[0] / 'Agents' / f'agents_{md5_hash(event)}.json'
 
     agents = load_records(agents_file)
     for agent in agents:
@@ -240,7 +321,7 @@ def update_agent(event):
 @with_selected_event
 def delete_agent(event):
     data = request.json
-    agents_file = f'Output/Agents/agents_{md5_hash(event)}.json'
+    agents_file = checkpoint()[0] / 'Agents' / f'agents_{md5_hash(event)}.json'
 
     agents = load_records(agents_file)
     agent_name = data.get('name')
@@ -255,7 +336,7 @@ def delete_agent(event):
 @with_selected_event
 def add_agent(event):
     data = request.json
-    agents_file = f'Output/Agents/agents_{md5_hash(event)}.json'
+    agents_file = checkpoint()[0] / 'Agents' / f'agents_{md5_hash(event)}.json'
 
     agents = load_records(agents_file)
     if not data.get('name') or any(agent['name'] == data['name'] for agent in agents):
@@ -270,7 +351,7 @@ def add_agent(event):
 @with_selected_event
 def toggle_online_agent(event):
     data = request.json
-    agents_file = f'Output/Agents/agents_{md5_hash(event)}.json'
+    agents_file = checkpoint()[0] / 'Agents' / f'agents_{md5_hash(event)}.json'
 
     agents = load_records(agents_file)
     agent_name = data.get('name')
@@ -295,14 +376,18 @@ def simulate(event):
             raise ValueError
     except (KeyError, TypeError, ValueError):
         return jsonify(error="Choose a positive stage number."), 400
-    if 'previous_depth' in data:
-        tweets = load_records(f'Output/Tweets/tweets_{md5_hash(event)}.json')
-        saved_depth = max((tweet['depth'] for tweet in tweets), default=0)
-        if data['previous_depth'] != saved_depth or current_depth != saved_depth + 1:
+    if 'previous_depth' in data or g.experiment:
+        root, completed = checkpoint()
+        tweets = load_records(root / 'Tweets' / f'tweets_{md5_hash(event)}.json')
+        saved_depth = max(completed, max((tweet['depth'] for tweet in tweets), default=0))
+        if data.get('previous_depth', saved_depth) != saved_depth or current_depth != saved_depth + 1:
             return jsonify(error="The stage changed. Reload the topic before generating another stage."), 409
 
     try:
-        result = process(event, current_depth)
+        if g.experiment:
+            result = generate_stage(g.experiment, event, current_depth)
+        else:
+            result = process(event, current_depth)
     except SimulationSetupError as exc:
         return jsonify({"error": str(exc)}), 503
 
@@ -318,7 +403,10 @@ def add_post(event):
     author = data.get('author')
     content = data.get('content')
 
-    add_post_to_queue(event, content, author)
+    if not all(isinstance(value, str) and value.strip() for value in (author, content)):
+        return jsonify(error="Enter a display name and a post."), 400
+    root, completed = checkpoint()
+    add_post_to_queue(event, content, author, root, completed if g.experiment else None)
 
     return jsonify({"message": "Post added successfully!"})
 
@@ -330,8 +418,9 @@ def delete_post(event):
     if not isinstance(hash_id, str) or not hash_id:
         return jsonify(error="Choose a post to delete."), 400
     event_id = md5_hash(event)
-    tweets_file = f'Output/Tweets/tweets_{event_id}.json'
-    queue_file = f'Output/GlobalContext/global_queue_{event_id}.json'
+    root, _ = checkpoint()
+    tweets_file = root / 'Tweets' / f'tweets_{event_id}.json'
+    queue_file = root / 'GlobalContext' / f'global_queue_{event_id}.json'
     tweets = load_records(tweets_file)
     children = defaultdict(list)
     for tweet in tweets:

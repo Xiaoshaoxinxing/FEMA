@@ -320,8 +320,9 @@ kbd {
     height: 20px;
 }
 .step {
-    width: 23px;
-    height: 23px;
+    width: 36px;
+    height: 36px;
+    flex-shrink: 0;
     display: grid;
     place-items: center;
     border-radius: 50%;
@@ -524,6 +525,62 @@ main {
     padding: 20px 23px 13px;
     overflow-wrap: anywhere;
     scroll-margin-top: 86px;
+}
+.stage-summary {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    margin: 0 1px 14px;
+    color: var(--muted);
+    font-size: 13px;
+    scroll-margin-top: 86px;
+}
+.stage-summary .text-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 28px;
+}
+.generation-status {
+    flex-basis: 100%;
+    color: var(--ink);
+}
+.post.linked-post,
+.reply.linked-post {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+.reply {
+    scroll-margin-top: 86px;
+}
+.thread-head > .copy-link {
+    margin-left: auto;
+}
+.thread-head > .bookmark {
+    margin-left: 0;
+}
+.thread-head > .action {
+    flex: 0 0 auto;
+}
+.reply > .thread-head {
+    flex-wrap: wrap;
+    gap: 4px 8px;
+}
+mark {
+    background: #fde8b7;
+    color: inherit;
+    border-radius: 2px;
+}
+.experiment-link {
+    display: grid;
+    gap: 2px;
+    padding: 9px 0;
+    color: inherit;
+    overflow-wrap: anywhere;
+}
+.experiment-link small {
+    color: var(--muted);
 }
 .author,
 .person-main,
@@ -998,6 +1055,16 @@ body:has(dialog[open]) {
     }
 }
 @media (max-width: 730px) {
+    .stage-track .step,
+    .reply .action,
+    .post-actions .copy-link,
+    .post-actions .bookmark {
+        min-width: 44px;
+        min-height: 44px;
+    }
+    .stage-track input {
+        height: 44px;
+    }
     .topbar-inner {
         height: 60px;
         padding: 0 16px;

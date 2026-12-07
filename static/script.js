@@ -28,9 +28,19 @@ const suggestions = [
     [featured, 'Sweet or savory zongzi?', 'Food & culture', 'cup-hot', 'food'],
 ];
 const state = { ...initial, stage: initial.max_depth, query: '', sort: 'original' };
+const isStatic = initial.mode === 'static';
+const isExperiment = initial.mode === 'experiment';
+const assetsBase = new URL(initial.assets, location.href);
+const topicsById = new Map(Object.entries(initial.topic_ids).map(([event, id]) => [id, event]));
+const postIndex = new Map();
+let authorFilter;
+let focusedId = null;
+let topicRequest = 0;
+let generatingStage = null;
+let generationMessage = '';
 const expanded = new Set();
 const dialog = $('#dialog');
-const storageKey = 'fema.social.saved.v1';
+const storageKey = 'fema.social.saved.v1' + (initial.experiment ? '.' + initial.experiment : '');
 let saved = [];
 try {
     const stored = JSON.parse(localStorage.getItem(storageKey) || '[]');
@@ -72,7 +82,7 @@ function button(label, glyph, action, className = 'soft-button', iconOnly = fals
 function avatar(name, agent = profile(name)) {
     if (agent?.portrait) {
         const image = el('img', 'avatar');
-        image.src = '/static/media/avatars/' + agent.portrait + '.webp';
+        image.src = new URL('media/avatars/' + agent.portrait + '.webp', assetsBase);
         image.alt = '';
         return image;
     }
@@ -89,12 +99,23 @@ function avatar(name, agent = profile(name)) {
     return node;
 }
 function richText(content) {
-    const fragment = document.createDocumentFragment();
-    for (const part of String(content || '').split(/([#@][\p{L}\p{N}_]+)/gu)) {
-        fragment.append(
-            /^[#@][\p{L}\p{N}_]+$/u.test(part) ? el('span', 'tag', part) : document.createTextNode(part)
-        );
+    const fragment = document.createDocumentFragment(), text = String(content || '');
+    function appendText(part) {
+        for (const token of part.split(/([#@][\p{L}\p{N}_]+)/gu)) {
+            fragment.append(/^[#@][\p{L}\p{N}_]+$/u.test(token) ?
+                el('span', 'tag', token) : document.createTextNode(token));
+        }
     }
+    let start = 0;
+    if (state.query) {
+        const escaped = state.query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        for (const match of text.matchAll(new RegExp(escaped, 'giu'))) {
+            appendText(text.slice(start, match.index));
+            fragment.append(el('mark', '', match[0]));
+            start = match.index + match[0].length;
+        }
+    }
+    appendText(text.slice(start));
     return fragment;
 }
 function timeLabel(value) {
@@ -146,7 +167,9 @@ function submit(label) {
     return node;
 }
 async function api(path, data) {
-    const response = await fetch(path, {
+    const url = new URL(path.slice(1), new URL('../', assetsBase));
+    if (isExperiment) url.searchParams.set('experiment', initial.experiment);
+    const response = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(data),
@@ -183,114 +206,240 @@ async function working(task) {
     }
 }
 function endpoint(route) {
-    if (indexOfEvent() < 0) throw Error('Choose a topic first.');
+    if (!isExperiment || indexOfEvent() < 0) throw Error('Open a local experiment to edit this topic.');
     return '/api/' + route + '?event=' + encodeURIComponent(state.event);
 }
-async function loadEvent(event, reset = true) {
-    const data = await api('/api/event_data?view=feed', { event });
-    Object.assign(state, data, {
-        event,
-        stage: reset ? data.max_depth : Math.min(state.stage, data.max_depth),
-    });
-    if (reset) {
-        expanded.clear();
-        state.query = '';
-        $('#feed-search').value = '';
-        state.sort = 'original';
-        $('#sort-order').value = state.sort;
+async function topicData(event) {
+    if (!isStatic) return api('/api/event_data?view=feed', { event });
+    const response = await fetch(new URL('data/' + initial.topic_ids[event] + '.json', location.href));
+    if (!response.ok) throw Error('Could not load this discussion. Please try again.');
+    return response.json();
+}
+function indexPosts() {
+    postIndex.clear();
+    function visit(post, root) {
+        postIndex.set(post.hash_id, { post, root });
+        for (const reply of post.comments || []) visit(reply, root);
     }
+    for (const post of state.tweets) visit(post, post.hash_id);
+}
+function clearFilters() {
+    state.query = '';
+    authorFilter = undefined;
+    $('#feed-search').value = '';
+}
+function readingUrl(postId = null) {
+    const url = new URL(initial.home, location.href);
+    const topicId = initial.topic_ids[state.event];
+    if (topicId) {
+        url.searchParams.set('topic', topicId);
+        url.searchParams.set('stage', state.stage);
+        if (postId) url.hash = 'post-' + postId;
+    }
+    return url;
+}
+function writeAddress(method) {
+    if (indexOfEvent() < 0) return;
+    const url = readingUrl(focusedId);
+    if (url.href !== location.href) history[method + 'State'](null, '', url);
+}
+function focusPost(id) {
+    const node = document.getElementById('post-' + id);
+    if (node) {
+        node.scrollIntoView({ block: 'start' });
+        node.focus({ preventScroll: true });
+    }
+}
+async function navigate(event, { stage = null, postId = null, historyMode = 'push', scroll = true } = {}) {
+    const request = ++topicRequest;
+    if (event !== state.event) {
+        const data = await topicData(event);
+        if (request !== topicRequest) return;
+        Object.assign(state, data, { event });
+        indexPosts();
+    }
+    clearFilters();
+    expanded.clear();
+    state.sort = 'original';
+    $('#sort-order').value = state.sort;
+    state.stage = stage === null ? state.max_depth : Math.min(Math.max(stage, 0), state.max_depth);
+    const entry = postIndex.get(postId);
+    focusedId = entry ? postId : null;
+    if (entry) {
+        state.stage = Math.max(entry.post.depth, state.stage);
+        expanded.add(entry.root);
+    }
+    closeDialog();
     render();
+    writeAddress(historyMode);
+    if (entry) focusPost(postId);
+    else if (scroll) window.scrollTo(0, 0);
+    if (postId && !entry) notice('This post is no longer in this discussion.');
+}
+async function restoreLocation() {
+    const url = new URL(location.href);
+    const topicId = url.searchParams.get('topic');
+    const event = topicsById.get(topicId) || initial.event;
+    const value = url.searchParams.get('stage');
+    const stage = value !== null && /^\d+$/.test(value) ? Number(value) : null;
+    const postId = url.hash.startsWith('#post-') ? url.hash.slice(6) : null;
+    try {
+        await navigate(event, { stage, postId, historyMode: 'replace', scroll: false });
+        if (topicId && !topicsById.has(topicId)) notice('This topic is no longer in the archive.');
+    } catch (error) {
+        render();
+        notice(error.message);
+    }
 }
 function switchTopic(event) {
-    return working(async () => {
-        await loadEvent(event);
-        closeDialog();
-        window.scrollTo(0, 0);
-    });
+    return working(() => navigate(event));
+}
+async function copyLink(postId = null) {
+    const url = readingUrl(postId).href;
+    try {
+        await navigator.clipboard.writeText(url);
+        notice('Link copied.');
+    } catch {
+        const link = field('Copy this link', url);
+        link.input.readOnly = true;
+        showDialog('Share this discussion', link.wrap);
+        link.input.focus();
+        link.input.select();
+    }
 }
 async function mutate(route, data) {
     await api(endpoint(route), data);
-    await loadEvent(state.event, false);
+    await reloadTopic();
+}
+async function reloadTopic(latest = false) {
+    const data = await topicData(state.event);
+    Object.assign(state, data);
+    state.stage = latest ? state.max_depth : Math.min(state.stage, state.max_depth);
+    if (latest) focusedId = null;
+    indexPosts();
+    if (!postIndex.has(focusedId)) focusedId = null;
+    render();
+    writeAddress('replace');
 }
 function setStage(value) {
     if (busy) return;
-    if (value > state.max_depth) {
-        if (indexOfEvent() < 0) return;
-        const next = state.max_depth + 1;
-        stageControls();
-        const actions = el('div', 'form-actions');
-        actions.append(
-            button('Cancel', '', closeDialog),
-            button(
-                'Generate stage ' + next,
-                'arrow-right',
-                () =>
-                    working(async () => {
-                        await api(endpoint('simulate'), { depth: next, previous_depth: state.max_depth });
-                        await loadEvent(state.event);
-                        closeDialog();
-                    }),
-                'primary'
-            )
-        );
-        showDialog(
-            'Generate stage ' + next + '?',
-            el(
-                'p',
-                'subtle',
-                'This will call the configured chat model and save a new stage to this topic.'
-            ),
-            actions
-        );
-    } else {
-        state.stage = Math.max(0, value);
-        render();
-        if (dialog.open && $('#dialog-body .stage-track')) stageDialog();
-    }
+    state.stage = Math.min(state.max_depth, Math.max(0, value));
+    focusedId = null;
+    render();
+    writeAddress('replace');
 }
 function stageWidget() {
-    const wrap = el('div');
+    const wrap = el('div', 'stage-widget');
     const row = el('div', 'stage-row');
-    row.append(el('strong', '', 'Stage ' + state.stage), el('span', '', state.max_depth + ' recorded'));
+    row.append(el('strong'), el('span'));
     const track = el('div', 'stage-track');
-    const ceiling = indexOfEvent() < 0 ? state.max_depth : Math.max(5, state.max_depth);
     const range = el('input');
     range.type = 'range';
     range.min = 0;
-    range.max = ceiling;
-    range.value = state.stage;
     range.setAttribute('aria-label', 'Replay stage');
     range.addEventListener('change', () => setStage(Number(range.value)));
     const minus = button('Previous stage', 'dash-lg', () => setStage(state.stage - 1), 'step', true);
     const plus = button('Next stage', 'plus-lg', () => setStage(state.stage + 1), 'step', true);
-    minus.disabled = state.stage === 0;
-    plus.disabled = state.stage >= ceiling;
     track.append(minus, range, plus);
     wrap.append(row, track);
     return wrap;
 }
 function stageControls() {
     $('#current-stage').textContent = 'Stage ' + state.stage;
-    $('#replay-desktop').replaceChildren(stageWidget());
+    if (!$('#replay-desktop .stage-widget')) $('#replay-desktop').append(stageWidget());
+    for (const widget of document.querySelectorAll('.stage-widget')) {
+        widget.querySelector('.stage-row strong').textContent = 'Stage ' + state.stage;
+        widget.querySelector('.stage-row span').textContent = state.max_depth + ' recorded';
+        const range = widget.querySelector('input');
+        range.max = state.max_depth;
+        range.value = state.stage;
+        range.setAttribute('aria-valuetext', 'Stage ' + state.stage + ' of ' + state.max_depth);
+        widget.querySelector('.step:first-child').disabled = state.stage === 0;
+        widget.querySelector('.step:last-child').disabled = state.stage === state.max_depth;
+    }
 }
 function stageDialog() {
-    showDialog('Stage replay', stageWidget());
+    const items = [stageWidget()];
+    if (isStatic) {
+        const local = el('a', 'text-link', 'Run a local experiment');
+        local.href = 'https://github.com/Xiaoshaoxinxing/FEMA#explore-a-saved-conversation';
+        items.push(local);
+    }
+    showDialog('Stage replay', ...items);
+    stageControls();
 }
 
-function visibleBranch(post) {
-    if (post.depth > state.stage) return null;
-    const children = (post.comments || []).map(visibleBranch).filter(Boolean);
-    const matches =
-        !state.query ||
-        [post.author, cleanName(post.author), post.content].some((v) =>
-            String(v || '')
-                .toLowerCase()
-                .includes(state.query)
-        );
+function searchBranch(post) {
+    const children = post.comments.map(searchBranch).filter(Boolean);
+    const matches = post.depth <= state.stage && (authorFilter === undefined || post.author === authorFilter) &&
+        [post.author, cleanName(post.author), post.content].some(v =>
+            String(v || '').toLowerCase().includes(state.query));
     return matches || children.length ? { ...post, comments: children } : null;
 }
+function jumpTo(id) {
+    const entry = postIndex.get(id);
+    if (!entry) return;
+    clearFilters();
+    state.stage = Math.max(entry.post.depth, state.stage);
+    focusedId = id;
+    expanded.add(entry.root);
+    closeDialog();
+    render();
+    writeAddress('push');
+    focusPost(id);
+}
+function stageSummary() {
+    const summary = $('#stage-summary');
+    summary.replaceChildren();
+    const additions = Array.from(postIndex.values(), entry => entry.post)
+        .filter(p => p.depth === state.stage)
+        .sort((a, b) => String(a.tweet_time).localeCompare(String(b.tweet_time)));
+    const change = additions.length === 0 ? 'No new posts or replies' :
+        quantity(additions.length, 'new message');
+    summary.append(el('span', '', change + ' in stage ' + state.stage));
+    if (additions.length)
+        summary.append(button('Jump to first', 'arrow-right', () => jumpTo(additions[0].hash_id), 'text-link'));
+    if (authorFilter !== undefined) {
+        summary.append(button('Posts by ' + cleanName(authorFilter), 'x-lg', () => {
+            authorFilter = undefined;
+            render();
+        }, 'soft-button'));
+    }
+    if (isExperiment) {
+        const next = state.max_depth + 1;
+        if (generatingStage === null)
+            summary.append(button('Generate stage ' + next, 'plus-lg', () => confirmGeneration(next), 'text-link'));
+        if (generationMessage) {
+            const status = el('span', 'generation-status', generationMessage);
+            status.setAttribute('role', 'status');
+            summary.append(status);
+        }
+    }
+}
+function confirmGeneration(next) {
+    const actions = el('div', 'form-actions');
+    actions.append(button('Cancel', '', closeDialog), button('Generate stage ' + next, 'arrow-right', async () => {
+        if (generatingStage !== null) return;
+        generatingStage = next;
+        generationMessage = 'Generating stage ' + next + '…';
+        closeDialog();
+        render();
+        try {
+            await api(endpoint('simulate'), { depth: next, previous_depth: next - 1 });
+            await reloadTopic(true);
+            generationMessage = 'Stage ' + next + ' saved.';
+        } catch (error) {
+            generationMessage = error.message;
+        } finally {
+            generatingStage = null;
+            render();
+        }
+    }, 'primary'));
+    showDialog('Generate stage ' + next + '?', el('p', 'subtle',
+        'This calls your configured chat model and saves the next stage in this local experiment.'), actions);
+}
 function countReplies(post) {
-    return post.comments.reduce((sum, child) => sum + 1 + countReplies(child), 0);
+    return post.comments.reduce((sum, child) => sum + Number(child.depth <= state.stage) + countReplies(child), 0);
 }
 function savedIndex(post) {
     return saved.findIndex((item) => item.topic === state.event && item.id === post.hash_id);
@@ -305,19 +454,43 @@ function saveList(next) {
         return false;
     }
 }
-function bookmark(post) {
+function bookmark(post, control) {
     const index = savedIndex(post);
     const next =
         index < 0
             ? [
                   ...saved,
-                  { topic: state.event, id: post.hash_id, author: post.author, content: post.content },
+                  { topic: state.event, id: post.hash_id, stage: state.stage, author: post.author, content: post.content },
               ]
             : saved.filter((_, i) => i !== index);
     if (saveList(next)) {
-        renderPosts();
+        setBookmarkState(control, index < 0);
         notice(index < 0 ? 'Post saved on this device.' : 'Bookmark removed.');
     }
+}
+function setBookmarkState(node, marked) {
+    const label = marked ? 'Remove bookmark' : 'Save post';
+    node.title = label;
+    node.setAttribute('aria-label', label);
+    node.setAttribute('aria-pressed', String(marked));
+    node.replaceChildren(icon(marked ? 'bookmark-fill' : 'bookmark'));
+}
+function bookmarkButton(post) {
+    const node = el('button', 'action bookmark');
+    node.type = 'button';
+    node.addEventListener('click', () => bookmark(post, node));
+    setBookmarkState(node, savedIndex(post) >= 0);
+    return node;
+}
+function shareButton(post) {
+    return button('Copy link to ' + cleanName(post.author) + '’s ' + (post.reply_to_hash_id ? 'reply' : 'post'),
+        'link-45deg', () => copyLink(post.hash_id), 'action copy-link', true);
+}
+function identifyPost(node, post) {
+    node.dataset.id = post.hash_id;
+    node.id = 'post-' + post.hash_id;
+    node.tabIndex = -1;
+    node.classList.toggle('linked-post', focusedId === post.hash_id);
 }
 function authorNode(name, compact = false) {
     const agent = profile(name);
@@ -327,19 +500,36 @@ function authorNode(name, compact = false) {
         node.addEventListener('click', () => profileDialog(agent));
     }
     const info = el('span');
-    info.append(el('strong', '', cleanName(name)));
+    const label = el('strong');
+    label.append(richText(cleanName(name)));
+    info.append(label);
     if (!compact && agent?.occupation) info.append(el('small', '', agent.occupation));
     node.append(avatar(name), info);
     return node;
 }
+function laterParentLink(post) {
+    const kind = post.reply_to_hash_id ? 'reply' : 'post';
+    return button('View parent ' + kind + ' in stage ' + post.depth, 'layers',
+        () => jumpTo(post.hash_id), 'soft-button');
+}
+function threadNode(replies) {
+    const thread = el('div', 'thread');
+    thread.append(...replies.map(reply => replyNode(reply, 0)));
+    return thread;
+}
 function replyNode(reply, level) {
     const node = el('div', 'reply');
-    const head = el('div', 'thread-head');
-    head.append(authorNode(reply.author, true), timeLabel(reply.tweet_time));
-    node.append(head);
-    const content = el('p');
-    content.append(richText(reply.content));
-    node.append(content);
+    if (reply.depth > state.stage) {
+        node.append(laterParentLink(reply));
+    } else {
+        identifyPost(node, reply);
+        const head = el('div', 'thread-head');
+        head.append(authorNode(reply.author, true), timeLabel(reply.tweet_time));
+        if (indexOfEvent() >= 0) head.append(shareButton(reply), bookmarkButton(reply));
+        const content = el('p');
+        content.append(richText(reply.content));
+        node.append(head, content);
+    }
     for (const child of reply.comments) {
         const nested = replyNode(child, level + 1);
         if (level >= 2) nested.style.marginLeft = '-8px';
@@ -347,13 +537,17 @@ function replyNode(reply, level) {
     }
     return node;
 }
-function postNode(post) {
+function postNode(post, fullThread) {
     const card = el('article', 'post');
-    card.dataset.id = post.hash_id;
+    if (post.depth > state.stage) {
+        card.append(laterParentLink(post), threadNode(post.comments));
+        return card;
+    }
+    identifyPost(card, post);
     const byline = el('div', 'post-byline');
     const meta = el('div', 'post-time');
     meta.append(timeLabel(post.tweet_time));
-    if (indexOfEvent() >= 0)
+    if (isExperiment && generatingStage === null)
         meta.append(
             button(
                 'Post options for ' + cleanName(post.author),
@@ -367,12 +561,17 @@ function postNode(post) {
     const body = el('p', 'post-body');
     body.append(richText(post.content));
     const actions = el('div', 'post-actions');
-    const count = countReplies(post);
-    const open = expanded.has(post.hash_id) || Boolean(state.query);
+    const count = countReplies(fullThread);
+    const searching = Boolean(state.query) || authorFilter !== undefined;
+    const open = expanded.has(post.hash_id) || searching;
     const replies = button(
-        quantity(count, 'reply'),
+        quantity(count, 'reply') + (searching && count ? ' · View full thread' : ''),
         'chat',
         () => {
+            if (searching) {
+                jumpTo(post.hash_id);
+                return;
+            }
             if (expanded.has(post.hash_id)) expanded.delete(post.hash_id);
             else expanded.add(post.hash_id);
             renderPosts();
@@ -383,8 +582,8 @@ function postNode(post) {
         },
         'action replies'
     );
-    replies.disabled = !count || Boolean(state.query);
-    replies.setAttribute('aria-expanded', String(Boolean(count && open)));
+    replies.disabled = !count;
+    replies.setAttribute('aria-expanded', String(Boolean(post.comments.length && open)));
     const likes = post.likes || [];
     const likeButton = button(
         String(likes.length),
@@ -396,39 +595,27 @@ function postNode(post) {
     likeButton.disabled = !likes.length;
     actions.append(replies, likeButton);
     if (indexOfEvent() >= 0) {
-        const marked = savedIndex(post) >= 0;
-        const save = button(
-            marked ? 'Remove bookmark' : 'Save post',
-            marked ? 'bookmark-fill' : 'bookmark',
-            () => bookmark(post),
-            'action bookmark',
-            true
-        );
-        save.setAttribute('aria-pressed', String(marked));
-        actions.append(save);
+        actions.append(bookmarkButton(post), shareButton(post));
     }
     card.append(byline, body, actions);
-    if (count && open) {
-        const thread = el('div', 'thread');
-        thread.append(...post.comments.map((child) => replyNode(child, 0)));
-        card.append(thread);
-    }
+    if (post.comments.length && open) card.append(threadNode(post.comments));
     return card;
 }
 function renderPosts() {
-    const posts = state.tweets.map(visibleBranch).filter(Boolean);
-    if (state.sort === 'latest')
-        posts.sort((a, b) => String(b.tweet_time).localeCompare(String(a.tweet_time)));
+    const posts = state.tweets.map(visibleAtStage).filter(Boolean);
+    if (state.sort === 'latest') {
+        // Posts published in the same simulation minute are newest in reverse insertion order.
+        posts.reverse().sort((a, b) => String(b.tweet_time).localeCompare(String(a.tweet_time)));
+    }
     if (state.sort === 'likes') posts.sort((a, b) => (b.likes?.length || 0) - (a.likes?.length || 0));
-    $('#tweets-container').replaceChildren(
-        ...(posts.length
-            ? posts.map(postNode)
-            : [
-                  empty(
-                      state.query ? 'No posts or replies match your search.' : 'No posts at this stage.'
-                  ),
-              ])
-    );
+    const cards = [];
+    const filtering = state.query || authorFilter !== undefined;
+    for (const post of posts) {
+        const filtered = filtering ? searchBranch(post) : post;
+        if (filtered) cards.push(postNode(filtered, post));
+    }
+    $('#tweets-container').replaceChildren(...(cards.length ? cards :
+        [empty(filtering ? 'No posts or replies match at this stage.' : 'No posts at this stage.')]));
 }
 function personRow(agent) {
     const node = el('button', 'person');
@@ -457,8 +644,7 @@ function render() {
     meta.replaceChildren();
     const stack = el('span', 'avatar-stack');
     for (const agent of state.agents.slice(0, 3)) stack.append(avatar(agent.name, agent));
-    const posts = state.tweets.filter((t) => t.depth <= state.stage);
-    const entries = posts.reduce((n, t) => n + 1 + countReplies(visibleAtStage(t)), 0);
+    const entries = Array.from(postIndex.values()).filter(({ post }) => post.depth <= state.stage).length;
     meta.append(
         stack,
         el('span', '', quantity(state.agents.length, 'agent')),
@@ -486,15 +672,17 @@ function render() {
             return node;
         })
     );
-    document.querySelector('[data-action="compose"]').disabled = indexOfEvent() < 0;
+    const primary = document.querySelector('.top-actions .primary');
+    primary.disabled = (indexOfEvent() < 0 && initial.mode !== 'archive') || generatingStage !== null;
     stageControls();
+    stageSummary();
     renderPosts();
 }
 function visibleAtStage(post) {
-    return {
-        ...post,
-        comments: (post.comments || []).filter((p) => p.depth <= state.stage).map(visibleAtStage),
-    };
+    // Some archived replies were recorded at an earlier stage than their parent.
+    const comments = (post.comments || []).map(visibleAtStage).filter(Boolean);
+    if (post.depth > state.stage && !comments.length) return null;
+    return { ...post, comments };
 }
 
 function postMenu(post) {
@@ -528,7 +716,7 @@ function postMenu(post) {
     showDialog('Post options', remove);
 }
 function compose() {
-    if (indexOfEvent() < 0) return;
+    if (!isExperiment || generatingStage !== null) return;
     const form = el('form', 'form');
     const name = field('Display name', '', false, true),
         content = field('Post', '', true, true);
@@ -546,8 +734,9 @@ function compose() {
             state.sort = 'latest';
             $('#sort-order').value = 'latest';
             state.stage = state.max_depth;
-            state.query = '';
-            $('#feed-search').value = '';
+            clearFilters();
+            focusedId = null;
+            writeAddress('replace');
             render();
             closeDialog();
             notice('Your post is in the discussion.');
@@ -570,23 +759,45 @@ function topicsDialog() {
             pick.type = 'button';
             pick.append(el('small', '', 'Topic ' + (index + 1)), el('strong', '', event));
             pick.addEventListener('click', () => switchTopic(event));
-            row.append(
-                pick,
-                button(
-                    'Remove topic ' + (index + 1),
-                    'trash3',
-                    () => removeTopic(index),
-                    'icon-btn',
-                    true
-                )
-            );
+            row.append(pick);
             return [row];
         });
         list.replaceChildren(...(rows.length ? rows : [empty('No matching topics.')]));
     }
     search.addEventListener('input', draw);
     draw();
-    showDialog('Explore topics', search, list, button('New topic', 'plus-lg', newTopic, 'soft-button'));
+    const items = [search, list];
+    if (!isStatic) {
+        items.push(button('New topic', 'plus-lg', newTopic, 'soft-button'));
+        if (initial.experiments.length) {
+            items.push(el('h3', 'profile-field', 'Local experiments'));
+            for (const experiment of initial.experiments) {
+                const link = el('a', 'experiment-link');
+                link.href = experiment.url;
+                link.append(el('strong', '', experiment.event), el('small', '',
+                    new Date(experiment.created).toLocaleString()));
+                items.push(link);
+            }
+        }
+        if (isExperiment) {
+            const archive = el('a', 'text-link', 'Explore the original archive');
+            archive.href = new URL('../', assetsBase);
+            items.push(archive);
+        }
+    }
+    showDialog('Explore topics', ...items);
+}
+function startExperiment() {
+    if (!state.event) { newTopic(); return; }
+    const actions = el('div', 'form-actions');
+    actions.append(button('Cancel', '', closeDialog), button('Create local copy', 'plus-lg', () =>
+        working(async () => {
+            const result = await api('/api/experiments', { event: state.event });
+            location.assign(result.url);
+        }), 'primary'));
+    showDialog('Start an experiment', el('p', 'subtle',
+        'Copy the saved checkpoint at stage ' + state.max_depth + ' to edit agents, publish posts, or generate the next stage.'),
+        actions);
 }
 function newTopic() {
     const form = el('form', 'form'),
@@ -596,47 +807,12 @@ function newTopic() {
         e.preventDefault();
         working(async () => {
             const value = topic.input.value.trim();
-            if (!value || state.events.includes(value)) throw Error('Enter a new, distinct topic.');
-            const next = [...state.events, value];
-            await api('/api/events', { events: next, previous_events: state.events });
-            state.events = next;
-            await loadEvent(value);
-            closeDialog();
-            window.scrollTo(0, 0);
+            if (!value) throw Error('Enter a discussion topic.');
+            const result = await api('/api/experiments', { event: value, fresh: true });
+            location.assign(result.url);
         });
     });
     showDialog('New topic', form);
-}
-function removeTopic(index) {
-    const actions = el('div', 'form-actions');
-    actions.append(
-        button('Cancel', '', topicsDialog),
-        button(
-            'Remove topic',
-            'trash3',
-            () =>
-                working(async () => {
-                    const removed = state.events[index],
-                        next = state.events.filter((_, i) => i !== index);
-                    await api('/api/events', { events: next, previous_events: state.events });
-                    state.events = next;
-                    if (removed === state.event && next.length) await loadEvent(next[0]);
-                    else if (removed === state.event) {
-                        Object.assign(state, {
-                            event: null,
-                            tweets: [],
-                            agents: [],
-                            max_depth: 0,
-                            stage: 0,
-                        });
-                        render();
-                    } else render();
-                    topicsDialog();
-                }),
-            'primary'
-        )
-    );
-    showDialog('Remove topic from the list?', el('p', 'subtle', state.events[index]), actions);
 }
 function agentsDialog() {
     const list = el('div', 'dialog-group');
@@ -644,7 +820,7 @@ function agentsDialog() {
         ...(state.agents.length ? state.agents.map(personRow) : [empty('No agents in this discussion.')])
     );
     const contents = [list];
-    if (indexOfEvent() >= 0)
+    if (isExperiment && generatingStage === null)
         contents.push(button('New agent', 'plus-lg', () => agentForm(), 'soft-button'));
     showDialog('Agent directory', ...contents);
 }
@@ -664,7 +840,14 @@ function profileDialog(agent) {
         section.append(el('h3', '', title), el('p', '', agent[key]));
         details.push(section);
     }
-    if (indexOfEvent() >= 0) {
+    details.push(button('View contributions in this topic', 'chat', () => {
+        clearFilters();
+        authorFilter = agent.name;
+        closeDialog();
+        render();
+        $('#stage-summary').scrollIntoView({ block: 'start' });
+    }, 'soft-button'));
+    if (isExperiment && generatingStage === null) {
         const actions = el('div', 'form-actions');
         actions.append(
             button(agent.online ? 'Set offline' : 'Set online', 'activity', () =>
@@ -754,13 +937,7 @@ function savedDialog() {
             working(async () => {
                 if (!state.events.includes(item.topic))
                     throw Error('This topic is no longer in the list.');
-                await loadEvent(item.topic);
-                closeDialog();
-                const post = Array.from(document.querySelectorAll('.post')).find(
-                    (n) => n.dataset.id === item.id
-                );
-                if (post) post.scrollIntoView({ block: 'start' });
-                else notice('The saved post is no longer in this topic.');
+                await navigate(item.topic, { stage: item.stage ?? null, postId: item.id });
             })
         );
         row.append(
@@ -791,6 +968,8 @@ const actions = {
     agents: agentsDialog,
     saved: savedDialog,
     compose,
+    share: () => copyLink(),
+    experiment: startExperiment,
     replay: stageDialog,
     close: closeDialog,
 };
@@ -834,4 +1013,6 @@ document.addEventListener('keydown', (e) => {
         $('#feed-search').focus();
     }
 });
-render();
+indexPosts();
+window.addEventListener('popstate', restoreLocation);
+restoreLocation();

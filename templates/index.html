@@ -5,10 +5,10 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#faf9f6">
     <title>FEMA Social · Community feed</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='vendor/bootstrap-icons/feed-icons.css') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    <link rel="stylesheet" href="{{ feed.assets }}vendor/bootstrap-icons/feed-icons.css">
+    <link rel="stylesheet" href="{{ feed.assets }}style.css">
     <script id="feed-data" type="application/json">{{ feed | tojson }}</script>
-    <script src="{{ url_for('static', filename='script.js') }}" defer></script>
+    <script src="{{ feed.assets }}script.js" defer></script>
 </head>
 <body>
 {% macro icon(name) %}<span class="icon i-{{ name }}" aria-hidden="true"></span>{% endmacro %}
@@ -20,10 +20,16 @@
 {% endmacro %}
 <a class="skip" href="#main">Skip to feed</a>
 <header class="topbar"><div class="topbar-inner">
-    <a class="brand" href="{{ url_for('show_default_tweets') }}" aria-label="FEMA Social home"><span class="brand-mark" aria-hidden="true"><b></b><b></b><b></b></span><strong>FEMA</strong><span class="brand-sub">Social</span></a>
+    <a class="brand" href="{{ './' if feed.mode == 'static' else url_for('show_default_tweets') }}" aria-label="FEMA Social home"><span class="brand-mark" aria-hidden="true"><b></b><b></b><b></b></span><strong>FEMA</strong><span class="brand-sub">Social</span></a>
     <div class="top-actions">
-        <label class="feed-search">{{ icon('search') }}<input type="search" id="feed-search" aria-label="Search this discussion" placeholder="Search feed"><kbd>/</kbd></label>
-        <button class="primary" data-action="compose">{{ icon('plus-lg') }}<span>New post</span></button>
+        <label class="feed-search">{{ icon('search') }}<input type="search" id="feed-search" aria-label="Search this discussion" placeholder="Search"><kbd>/</kbd></label>
+        {% if feed.mode == 'experiment' %}
+        <button class="primary" data-action="compose" aria-label="New post">{{ icon('plus-lg') }}<span>New post</span></button>
+        {% elif feed.mode == 'static' %}
+        <button class="primary" data-action="share" aria-label="Share topic">{{ icon('link-45deg') }}<span>Share topic</span></button>
+        {% else %}
+        <button class="primary" data-action="experiment" aria-label="Start experiment">{{ icon('plus-lg') }}<span>Start experiment</span></button>
+        {% endif %}
     </div>
 </div></header>
 <div class="layout">
@@ -36,10 +42,11 @@
     <main id="main" tabindex="-1">
         <div class="page-heading"><h1>Community feed</h1><button class="stage-label" data-action="replay">{{ icon('layers') }}<span id="current-stage"></span></button></div>
         <section class="topic-cover" id="topic-cover" aria-labelledby="topic-title">
-            <div class="cover-copy"><div class="cover-kicker"><span></span>Current topic</div><h2 id="topic-title"></h2><div class="cover-meta" id="topic-meta"></div></div>
+            <div class="cover-copy"><div class="cover-kicker"><span></span>{{ 'Local experiment' if feed.mode == 'experiment' else 'Archived discussion' }}</div><h2 id="topic-title"></h2><div class="cover-meta" id="topic-meta"></div></div>
         </section>
         <div class="feed-tools"><h2>Discussion</h2><label class="sort">{{ icon('sliders2') }}<select id="sort-order" aria-label="Sort posts"><option value="original">Oldest first</option><option value="latest">Latest first</option><option value="likes">Most liked</option></select>{{ icon('chevron-down') }}</label></div>
-        <div id="tweets-container" class="posts" aria-label="Posts"></div>
+        <div id="stage-summary" class="stage-summary"></div>
+        <div id="tweets-container" class="posts" aria-label="Posts"><p class="empty" role="status">Loading discussion…</p></div>
     </main>
     <aside class="right-rail" aria-label="Community">
         <section class="panel"><div class="panel-header"><h2>In this discussion</h2><span id="agent-count" class="panel-count"></span></div><div id="people"></div><button class="panel-link" data-action="agents">View all agents {{ icon('arrow-right') }}</button></section>

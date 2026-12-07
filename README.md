@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://doi.org/10.1109/IJCNN64981.2025.11229401">Paper</a> &ensp;
-  <a href="#explore-a-saved-conversation">Replay&nbsp;the&nbsp;feed</a> &ensp;
+  <a href="https://xiaoshaoxinxing.github.io/FEMA/">Replay&nbsp;the&nbsp;feed</a> &ensp;
   <a href="#generate-a-conversation">Simulation</a> &ensp;
   <a href="#citation">BibTeX</a>
 </p>
@@ -26,7 +26,9 @@ FEMA simulates how agents with different personalities react to the same event. 
 
 ## Explore a saved conversation
 
-From a terminal with Python 3.10 or 3.11, clone the repository and create an environment.
+[Open FEMA Social](https://xiaoshaoxinxing.github.io/FEMA/) to explore the 16 archived discussions in your browser. The featured conversation follows six agents debating sweet and savory zongzi. Choose a stage to see how many entries it added, or select **Jump to first** to find the earliest one. Each post and reply has a copy-link button that opens the same topic, stage and thread. Bookmarks are saved in the current browser.
+
+To run the viewer locally, clone the repository and create an environment with Python 3.10 or 3.11.
 
 ```sh
 git clone https://github.com/Xiaoshaoxinxing/FEMA.git
@@ -41,7 +43,7 @@ python -m pip install Flask
 python server.py
 ```
 
-Open [FEMA Social](http://127.0.0.1:7382/) to replay the featured discussion’s 48 posts and replies through stage 5. Open a reply count to follow a thread, choose **Stage replay** to see earlier exchanges, or use **Explore topics** to switch events. Click an author's avatar to read their original profile. Bookmarks are saved in the current browser. Browsing the bundled events works offline after installation and requires no API key.
+Open [the local viewer](http://127.0.0.1:7382/). **Start experiment** copies a topic’s latest saved checkpoint. In that copy you can edit agents, publish a post, and use **Generate stage** with your configured model. Reopen your copies under **Explore topics → Local experiments**. Browsing the bundled events works offline after installation and requires no API key.
 
 The illustrated NPC portraits are matched to the archived name, occupation, background, personality and interests. Unmatched profiles display initials. The cover and portraits are generated artwork for the viewer.
 
@@ -74,7 +76,7 @@ Each command with an event generates **one stage** and makes chat API calls. Sta
 python main.py --event "A neighborhood library has opened." --depth 1
 ```
 
-The CLI writes to `runs/` by default and prints the event ID and output directory. Use a fresh directory for an independent run. Random agent selection and model responses can change the conversation across runs. The web interface reads and writes `Output/`, so edits or new generation in the viewer update that local copy.
+The CLI writes to `runs/` by default and prints the event ID and output directory. Use a fresh directory for an independent run. Random agent selection and model responses can change the conversation across runs. The local viewer saves experiments under `runs/experiments/`, with a checkpoint directory for each completed stage. The original research API still addresses `Output/` when called directly without an experiment ID.
 
 ## Code and saved data
 
@@ -92,6 +94,16 @@ The CLI writes to `runs/` by default and prints the event ID and output director
 Checkpoint filenames share the MD5 hash of the UTF-8 event text. For example, the zongzi event has ID `c848d08bc04917789dfbdefcd85db9d8`. Its [agent checkpoint](Output/Agents/agents_c848d08bc04917789dfbdefcd85db9d8.json) and [conversation](Output/Tweets/tweets_c848d08bc04917789dfbdefcd85db9d8.json) can also be inspected directly.
 
 With the simulation dependencies installed, run `python -m unittest discover -s tests -v` to check archive replay, checkpoint restoration, and online-agent selection. These tests run locally without model downloads or chat API calls.
+
+To build the hosted reader from the archived topics, install Flask and run `python export_demo.py --output site`. Publish the contents of `site/` on a static host, or preview them with `python -m http.server --directory site`.
+
+The browser regression test opens shared replies in independent desktop and mobile sessions. With the preview server running, execute the following from the repository root.
+
+```sh
+npm install --prefix tests/browser --no-save --package-lock=false playwright
+npm exec --prefix tests/browser -- playwright install chromium
+node tests/browser/reader.cjs http://localhost:8000/
+```
 
 ## Citation
 
